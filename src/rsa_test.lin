@@ -1,0 +1,305 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import crypto
+
+fun MustHexDecode(h: String) -> List[U8] {
+	match crypto.HexToBytes(h) {
+		.Ok(b) => b
+		.Err(e) => panic ("hex decode failed: " + e)
+	}
+}
+
+fun MustParsePub(pem: String) -> RsaPublicKey {
+	match ParsePublicPem(pem) {
+		.Ok(k) => k
+		.Err(e) => panic ("ParsePublicPem failed: " + e.ToString())
+	}
+}
+
+fun MustParsePriv(pem: String) -> RsaPrivateKey {
+	match ParsePrivatePem(pem) {
+		.Ok(k) => k
+		.Err(e) => panic ("ParsePrivatePem failed: " + e.ToString())
+	}
+}
+
+fun MustEcPriv(curve: EcCurve, dHex: String) -> EcPrivateKey {
+	let d = MustHexDecode(dHex)
+	match EcPrivateKeyFromBytes(curve, d.AsSlice()) {
+		.Ok(k) => k
+		.Err(e) => panic ("EcPrivateKeyFromBytes failed: " + e.ToString())
+	}
+}
+
+fun BytesEqual(a: Slice[U8], b: Slice[U8]) -> Bool {
+	if a.Len() != b.Len() { return false }
+	var i: I64 = 0
+	for i < a.Len() {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+fun BuildExpectedEcdsaDer(rHex: String, sHex: String) -> List[U8] {
+	let r = MustHexDecode(rHex)
+	let s = MustHexDecode(sHex)
+	EncodeEcdsaDer(BigFromBeBytes(r.AsSlice()).AsSlice(), BigFromBeBytes(s.AsSlice()).AsSlice())
+}
+
+fun ReplaceLfWithCrlf(s: String) -> String {
+	let raw = s.Bytes()
+	let out = List[U8].WithCapacity(raw.Len() + 64)
+	var i: I64 = 0
+	for i < raw.Len() {
+		if raw[i] == b'\n' {
+			out.Push(b'\r')
+		}
+		out.Push(raw[i])
+		i += 1
+	}
+	String.FromBytes(out.AsSlice())
+}
+
+@Test
+fun TestBigIntAndMontgomeryDifferential(t: ^testing.Test) {
+	// Verify Knuth BigDivMod, BigMul, BigModInverse, and Montgomery binary vs window modpow.
+	let modHex = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F"
+	let modBytes = MustHexDecode(modHex)
+	let m = BigFromBeBytes(modBytes.AsSlice())
+	let ctx = MontCtxNew(m.AsSlice())
+	var seed: U64 = 0x123456789ABCDEF0u64
+	var trial: I64 = 0
+	for trial < 20 {
+		seed = seed * 6364136223846793005u64 + 1442695040888963407u64
+		let a = BigFromU64(seed | 1u64)
+		let b = BigFromU64(seed >> 13 | 3u64)
+		let prod = BigMul(a.AsSlice(), b.AsSlice())
+		let dm = BigDivMod(prod.AsSlice(), b.AsSlice())
+		t.Equal(true, BigCmp(dm.q.AsSlice(), a.AsSlice()) == 0)
+		t.Equal(true, BigIsZero(dm.r.AsSlice()))
+		let invOpt = BigModInverse(a.AsSlice(), m.AsSlice())
+		let inv = match invOpt {
+			.Some(v) => v
+			.None => panic "expected modular inverse"
+		}
+		let checkMul = BigMul(a.AsSlice(), inv.AsSlice())
+		let checkMod = BigMod(checkMul.AsSlice(), m.AsSlice())
+		t.Equal(true, BigIsOne(checkMod.AsSlice()))
+		let pBin = MontModPowBinary(a.AsSlice(), b.AsSlice(), ctx.m.AsSlice(), ctx.r2.AsSlice(), ctx.one.AsSlice(), ctx.n0Inv, ctx.k)
+		let pWin = MontModPowWindow(a.AsSlice(), b.AsSlice(), ctx.m.AsSlice(), ctx.r2.AsSlice(), ctx.one.AsSlice(), ctx.n0Inv, ctx.k)
+		t.Equal(true, BigCmp(pBin.AsSlice(), pWin.AsSlice()) == 0)
+		trial += 1
+	}
+}
+
+@Test
+fun TestRsaPemParsingAllFormats(t: ^testing.Test) {
+	let pubSpki = MustParsePub(VEC_RSA2048_SPKI_PEM)
+	let pubPk1 = MustParsePub(VEC_RSA2048_PUB_PK1_PEM)
+	let privPk1 = MustParsePriv(VEC_RSA2048_PRIV_PK1_PEM)
+	let privPk8 = MustParsePriv(VEC_RSA2048_PRIV_PK8_PEM)
+	t.Equal(pubSpki.BitLen(), 2048)
+	t.Equal(pubSpki.ByteLen(), 256)
+	t.Equal(pubPk1.BitLen(), 2048)
+	t.Equal(privPk1.BitLen(), 2048)
+	t.Equal(privPk8.BitLen(), 2048)
+	t.Equal(true, privPk1.hasCrt)
+	t.Equal(true, privPk8.hasCrt)
+	t.Equal(true, BytesEqual(pubSpki.ModulusBytes().AsSlice(), pubPk1.ModulusBytes().AsSlice()))
+	t.Equal(true, BytesEqual(pubSpki.ExponentBytes().AsSlice(), pubPk1.ExponentBytes().AsSlice()))
+	t.Equal(true, BytesEqual(privPk1.PublicKey().ModulusBytes().AsSlice(), privPk8.PublicKey().ModulusBytes().AsSlice()))
+
+	// CRLF PEM line endings must parse cleanly.
+	let crlf = ReplaceLfWithCrlf(VEC_RSA2048_SPKI_PEM)
+	let pubCrlf = MustParsePub(crlf)
+	t.Equal(pubCrlf.BitLen(), 2048)
+}
+
+@Test
+fun TestRsa2048Pkcs1v15OpenSslVectors(t: ^testing.Test) {
+	let pubKey = MustParsePub(VEC_RSA2048_SPKI_PEM)
+	let privKey = MustParsePriv(VEC_RSA2048_PRIV_PK8_PEM)
+	let msg = "hello lin rsa".Bytes()
+
+	let sig256Vec = MustHexDecode(VEC_SIG256_HEX)
+	let sig384Vec = MustHexDecode(VEC_SIG384_HEX)
+	let sig512Vec = MustHexDecode(VEC_SIG512_HEX)
+
+	t.Equal(true, VerifyPkcs1v15(pubKey, .Sha256, msg, sig256Vec.AsSlice()))
+	t.Equal(true, VerifyPkcs1v15(pubKey, .Sha384, msg, sig384Vec.AsSlice()))
+	t.Equal(true, VerifyPkcs1v15(pubKey, .Sha512, msg, sig512Vec.AsSlice()))
+
+	// Deterministic PKCS#1 v1.5 signing must match OpenSSL byte-for-byte.
+	let s256 = match SignPkcs1v15(privKey, .Sha256, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPkcs1v15 sha256: " + e.ToString())
+	}
+	let s384 = match SignPkcs1v15(privKey, .Sha384, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPkcs1v15 sha384: " + e.ToString())
+	}
+	let s512 = match SignPkcs1v15(privKey, .Sha512, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPkcs1v15 sha512: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(s256.AsSlice(), sig256Vec.AsSlice()))
+	t.Equal(true, BytesEqual(s384.AsSlice(), sig384Vec.AsSlice()))
+	t.Equal(true, BytesEqual(s512.AsSlice(), sig512Vec.AsSlice()))
+}
+
+@Test
+fun TestRsa2048PssVectorsAndRoundTrip(t: ^testing.Test) {
+	let pubKey = MustParsePub(VEC_RSA2048_SPKI_PEM)
+	let privKey = MustParsePriv(VEC_RSA2048_PRIV_PK1_PEM)
+	let msg = "hello lin rsa".Bytes()
+	let pssVec = MustHexDecode(VEC_PSS256_HEX)
+	let salt = MustHexDecode(VEC_SALT32_HEX)
+
+	t.Equal(true, VerifyPss(pubKey, .Sha256, msg, pssVec.AsSlice()))
+	let detSig = match SignPssWithSalt(privKey, .Sha256, msg, salt.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPssWithSalt: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(detSig.AsSlice(), pssVec.AsSlice()))
+
+	// Randomized OS-CSPRNG SignPss round-trips across all SHA-2 hashes.
+	let r256 = match SignPss(privKey, .Sha256, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPss sha256: " + e.ToString())
+	}
+	let r384 = match SignPss(privKey, .Sha384, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPss sha384: " + e.ToString())
+	}
+	let r512 = match SignPss(privKey, .Sha512, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPss sha512: " + e.ToString())
+	}
+	t.Equal(true, VerifyPss(pubKey, .Sha256, msg, r256.AsSlice()))
+	t.Equal(true, VerifyPss(pubKey, .Sha384, msg, r384.AsSlice()))
+	t.Equal(true, VerifyPss(pubKey, .Sha512, msg, r512.AsSlice()))
+}
+
+@Test
+fun TestRsa2048OaepVectorsAndRoundTrip(t: ^testing.Test) {
+	let pubKey = MustParsePub(VEC_RSA2048_SPKI_PEM)
+	let privKey = MustParsePriv(VEC_RSA2048_PRIV_PK8_PEM)
+	let msg = "hello lin rsa".Bytes()
+	let label = "lin-label".Bytes()
+	let seed = MustHexDecode(VEC_SEED32_HEX)
+	let oaepVec = MustHexDecode(VEC_OAEP256_HEX)
+
+	let ctDet = match EncryptOaepWithSeed(pubKey, .Sha256, msg, label, seed.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("EncryptOaepWithSeed: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ctDet.AsSlice(), oaepVec.AsSlice()))
+	let ptDet = match DecryptOaep(privKey, .Sha256, oaepVec.AsSlice(), label) {
+		.Ok(b) => b
+		.Err(e) => panic ("DecryptOaep vector: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ptDet.AsSlice(), msg))
+
+	// Empty label + randomized seed + max-length plaintext (256 - 2*32 - 2 = 190 bytes).
+	let emptyLabel: List[U8] = []
+	let maxMsg = List[U8].WithCapacity(190)
+	var i: I64 = 0
+	for i < 190 {
+		maxMsg.Push((i * 7 + 3 & 0xFF) as U8)
+		i += 1
+	}
+	let ctMax = match EncryptOaep(pubKey, .Sha256, maxMsg.AsSlice(), emptyLabel.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("EncryptOaep maxMsg: " + e.ToString())
+	}
+	let ptMax = match DecryptOaep(privKey, .Sha256, ctMax.AsSlice(), emptyLabel.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("DecryptOaep maxMsg: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ptMax.AsSlice(), maxMsg.AsSlice()))
+}
+
+@Test
+fun TestRfc6979EcdsaP256Vectors(t: ^testing.Test) {
+	// Official RFC 6979 Appendix A.2.5 (NIST P-256 / SHA-256)
+	let priv = MustEcPriv(.P256, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+	t.Equal(crypto.BytesToHex(priv.pubKey.XBytes()), "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")
+	t.Equal(crypto.BytesToHex(priv.pubKey.YBytes()), "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")
+
+	let sampleMsg = "sample".Bytes()
+	let sigSample = match EcdsaSign(priv, sampleMsg) {
+		.Ok(b) => b
+		.Err(e) => panic ("P256 sample sign: " + e.ToString())
+	}
+	let expSample = BuildExpectedEcdsaDer("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716", "F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+	t.Equal(true, BytesEqual(sigSample.AsSlice(), expSample.AsSlice()))
+	t.Equal(true, EcdsaVerify(priv.pubKey, sampleMsg, sigSample.AsSlice()))
+
+	// Deterministic: signing twice produces identical DER bytes.
+	let sigSample2 = match EcdsaSign(priv, sampleMsg) {
+		.Ok(b) => b
+		.Err(e) => panic ("P256 sample sign2: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(sigSample.AsSlice(), sigSample2.AsSlice()))
+
+	let testMsg = "test".Bytes()
+	let sigTest = match EcdsaSign(priv, testMsg) {
+		.Ok(b) => b
+		.Err(e) => panic ("P256 test sign: " + e.ToString())
+	}
+	let expTest = BuildExpectedEcdsaDer("F1ABB023518351CD71D881567B1EA663ED3EFCF6C5132B354F28D3B0B7D38367", "019F4113742A2B14BD25926B49C649155F267E60D3814B4C0CC84250E46F0083")
+	t.Equal(true, BytesEqual(sigTest.AsSlice(), expTest.AsSlice()))
+	t.Equal(true, EcdsaVerify(priv.pubKey, testMsg, sigTest.AsSlice()))
+}
+
+@Test
+fun TestRfc6979EcdsaP384AndSecp256k1Vectors(t: ^testing.Test) {
+	// Official RFC 6979 Appendix A.2.6 (NIST P-384 / SHA-384)
+	let priv384 = MustEcPriv(.P384, "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5")
+	t.Equal(crypto.BytesToHex(priv384.pubKey.XBytes()), "ec3a4e415b4e19a4568618029f427fa5da9a8bc4ae92e02e06aae5286b300c64def8f0ea9055866064a254515480bc13")
+	t.Equal(crypto.BytesToHex(priv384.pubKey.YBytes()), "8015d9b72d7d57244ea8ef9ac0c621896708a59367f9dfb9f54ca84b3f1c9db1288b231c3ae0d4fe7344fd2533264720")
+	let sampleMsg = "sample".Bytes()
+	let sig384 = match EcdsaSign(priv384, sampleMsg) {
+		.Ok(b) => b
+		.Err(e) => panic ("P384 sign: " + e.ToString())
+	}
+	let exp384 = BuildExpectedEcdsaDer("94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46", "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
+	t.Equal(true, BytesEqual(sig384.AsSlice(), exp384.AsSlice()))
+	t.Equal(true, EcdsaVerify(priv384.pubKey, sampleMsg, sig384.AsSlice()))
+
+	// Deterministic RFC 6979 secp256k1 / SHA-256
+	let privK1 = MustEcPriv(.Secp256k1, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+	t.Equal(crypto.BytesToHex(privK1.pubKey.XBytes()), "2c8c31fc9f990c6b55e3865a184a4ce50e09481f2eaeb3e60ec1cea13a6ae645")
+	t.Equal(crypto.BytesToHex(privK1.pubKey.YBytes()), "64b95e4fdb6948c0386e189b006a29f686769b011704275e4459822dc3328085")
+	let sigK1 = match EcdsaSign(privK1, sampleMsg) {
+		.Ok(b) => b
+		.Err(e) => panic ("K1 sign: " + e.ToString())
+	}
+	let expK1 = BuildExpectedEcdsaDer("432310E32CB80EB6503A26CE83CC165C783B870845FB8AAD6D970889FCD7A6C8", "530128B6B81C548874A6305D93ED071CA6E05074D85863D4056CE89B02BFAB69")
+	t.Equal(true, BytesEqual(sigK1.AsSlice(), expK1.AsSlice()))
+	t.Equal(true, EcdsaVerify(privK1.pubKey, sampleMsg, sigK1.AsSlice()))
+}
+
+@Test
+fun TestGenerateEcKeyRoundTrip(t: ^testing.Test) {
+	let msg = "generated key test message".Bytes()
+	let curves: List[EcCurve] = [.P256, .P384, .Secp256k1]
+	var i: I64 = 0
+	for i < curves.Len() {
+		let c = curves[i]
+		let priv = match GenerateEcKey(c) {
+			.Ok(k) => k
+			.Err(e) => panic ("GenerateEcKey failed: " + e.ToString())
+		}
+		let sig = match EcdsaSign(priv, msg) {
+			.Ok(b) => b
+			.Err(e) => panic ("EcdsaSign failed: " + e.ToString())
+		}
+		t.Equal(true, EcdsaVerify(priv.pubKey, msg, sig.AsSlice()))
+		t.Equal(priv.curve, c)
+		t.Equal(priv.pubKey.curve, c)
+		i += 1
+	}
+}

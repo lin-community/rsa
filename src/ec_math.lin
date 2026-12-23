@@ -1,0 +1,486 @@
+//! Prime-order elliptic curve arithmetic (Jacobian coordinates, Montgomery field math)
+//! for NIST P-256 (`secp256r1`), NIST P-384 (`secp384r1`), and `secp256k1`.
+
+// === NIST P-256 (secp256r1, k = 8) in .rodata (C3) ===
+const P256_N0_P: U32 = 0x00000001u32
+const P256_N0_N: U32 = 0xEE00BC4Fu32
+const P256_P: Slice[U32] = [0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000001u32, 0xFFFFFFFFu32]
+const P256_P_M2: Slice[U32] = [0xFFFFFFFDu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000001u32, 0xFFFFFFFFu32]
+const P256_B: Slice[U32] = [0x27D2604Bu32, 0x3BCE3C3Eu32, 0xCC53B0F6u32, 0x651D06B0u32, 0x769886BCu32, 0xB3EBBD55u32, 0xAA3A93E7u32, 0x5AC635D8u32]
+const P256_N: Slice[U32] = [0xFC632551u32, 0xF3B9CAC2u32, 0xA7179E84u32, 0xBCE6FAADu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32, 0xFFFFFFFFu32]
+const P256_N_M2: Slice[U32] = [0xFC63254Fu32, 0xF3B9CAC2u32, 0xA7179E84u32, 0xBCE6FAADu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32, 0xFFFFFFFFu32]
+const P256_GX: Slice[U32] = [0xD898C296u32, 0xF4A13945u32, 0x2DEB33A0u32, 0x77037D81u32, 0x63A440F2u32, 0xF8BCE6E5u32, 0xE12C4247u32, 0x6B17D1F2u32]
+const P256_GY: Slice[U32] = [0x37BF51F5u32, 0xCBB64068u32, 0x6B315ECEu32, 0x2BCE3357u32, 0x7C0F9E16u32, 0x8EE7EB4Au32, 0xFE1A7F9Bu32, 0x4FE342E2u32]
+const P256_R2_P: Slice[U32] = [0x00000003u32, 0x00000000u32, 0xFFFFFFFFu32, 0xFFFFFFFBu32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFDu32, 0x00000004u32]
+const P256_R2_N: Slice[U32] = [0xBE79EEA2u32, 0x83244C95u32, 0x49BD6FA6u32, 0x4699799Cu32, 0x2B6BEC59u32, 0x2845B239u32, 0xF3D95620u32, 0x66E12D94u32]
+const P256_ONE_P: Slice[U32] = [0x00000001u32, 0x00000000u32, 0x00000000u32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFEu32, 0x00000000u32]
+const P256_ONE_N: Slice[U32] = [0x039CDAAFu32, 0x0C46353Du32, 0x58E8617Bu32, 0x43190552u32, 0x00000000u32, 0x00000000u32, 0xFFFFFFFFu32, 0x00000000u32]
+
+// === NIST P-384 (secp384r1, k = 12) in .rodata (C3) ===
+const P384_N0_P: U32 = 0x00000001u32
+const P384_N0_N: U32 = 0xE88FDC45u32
+const P384_P: Slice[U32] = [0xFFFFFFFFu32, 0x00000000u32, 0x00000000u32, 0xFFFFFFFFu32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const P384_P_M2: Slice[U32] = [0xFFFFFFFDu32, 0x00000000u32, 0x00000000u32, 0xFFFFFFFFu32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const P384_B: Slice[U32] = [0xD3EC2AEFu32, 0x2A85C8EDu32, 0x8A2ED19Du32, 0xC656398Du32, 0x5013875Au32, 0x0314088Fu32, 0xFE814112u32, 0x181D9C6Eu32, 0xE3F82D19u32, 0x988E056Bu32, 0xE23EE7E4u32, 0xB3312FA7u32]
+const P384_N: Slice[U32] = [0xCCC52973u32, 0xECEC196Au32, 0x48B0A77Au32, 0x581A0DB2u32, 0xF4372DDFu32, 0xC7634D81u32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const P384_N_M2: Slice[U32] = [0xCCC52971u32, 0xECEC196Au32, 0x48B0A77Au32, 0x581A0DB2u32, 0xF4372DDFu32, 0xC7634D81u32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const P384_GX: Slice[U32] = [0x72760AB7u32, 0x3A545E38u32, 0xBF55296Cu32, 0x5502F25Du32, 0x82542A38u32, 0x59F741E0u32, 0x8BA79B98u32, 0x6E1D3B62u32, 0xF320AD74u32, 0x8EB1C71Eu32, 0xBE8B0537u32, 0xAA87CA22u32]
+const P384_GY: Slice[U32] = [0x90EA0E5Fu32, 0x7A431D7Cu32, 0x1D7E819Du32, 0x0A60B1CEu32, 0xB5F0B8C0u32, 0xE9DA3113u32, 0x289A147Cu32, 0xF8F41DBDu32, 0x9292DC29u32, 0x5D9E98BFu32, 0x96262C6Fu32, 0x3617DE4Au32]
+const P384_R2_P: Slice[U32] = [0x00000001u32, 0xFFFFFFFEu32, 0x00000000u32, 0x00000002u32, 0x00000000u32, 0xFFFFFFFEu32, 0x00000000u32, 0x00000002u32, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+const P384_R2_N: Slice[U32] = [0x19B409A9u32, 0x2D319B24u32, 0xDF1AA419u32, 0xFF3D81E5u32, 0xFCB82947u32, 0xBC3E483Au32, 0x4AAB1CC5u32, 0xD40D4917u32, 0x28266895u32, 0x3FB05B7Au32, 0x2B39BF21u32, 0x0C84EE01u32]
+const P384_ONE_P: Slice[U32] = [0x00000001u32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0x00000000u32, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+const P384_ONE_N: Slice[U32] = [0x333AD68Du32, 0x1313E695u32, 0xB74F5885u32, 0xA7E5F24Du32, 0x0BC8D220u32, 0x389CB27Eu32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+
+// === secp256k1 (k = 8) in .rodata (C3) ===
+const K1_N0_P: U32 = 0xD2253531u32
+const K1_N0_N: U32 = 0x5588B13Fu32
+const K1_P: Slice[U32] = [0xFFFFFC2Fu32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const K1_P_M2: Slice[U32] = [0xFFFFFC2Du32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const K1_B: Slice[U32] = [0x00000007u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+const K1_N: Slice[U32] = [0xD0364141u32, 0xBFD25E8Cu32, 0xAF48A03Bu32, 0xBAAEDCE6u32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const K1_N_M2: Slice[U32] = [0xD036413Fu32, 0xBFD25E8Cu32, 0xAF48A03Bu32, 0xBAAEDCE6u32, 0xFFFFFFFEu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32, 0xFFFFFFFFu32]
+const K1_GX: Slice[U32] = [0x16F81798u32, 0x59F2815Bu32, 0x2DCE28D9u32, 0x029BFCDBu32, 0xCE870B07u32, 0x55A06295u32, 0xF9DCBBACu32, 0x79BE667Eu32]
+const K1_GY: Slice[U32] = [0xFB10D4B8u32, 0x9C47D08Fu32, 0xA6855419u32, 0xFD17B448u32, 0x0E1108A8u32, 0x5DA4FBFCu32, 0x26A3C465u32, 0x483ADA77u32]
+const K1_R2_P: Slice[U32] = [0x000E90A1u32, 0x000007A2u32, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+const K1_R2_N: Slice[U32] = [0x67D7D140u32, 0x896CF214u32, 0x0E7CF878u32, 0x741496C2u32, 0x5BCD07C6u32, 0xE697F5E4u32, 0x81C69BC5u32, 0x9D671CD5u32]
+const K1_ONE_P: Slice[U32] = [0x000003D1u32, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+const K1_ONE_N: Slice[U32] = [0x2FC9BEBFu32, 0x402DA173u32, 0x50B75FC4u32, 0x45512319u32, 0x00000001u32, 0x00000000u32, 0x00000000u32, 0x00000000u32]
+
+/// Curve domain descriptor referencing zero-allocation `.rodata` slices.
+struct EcParams {
+	k: I64
+	byteLen: I64
+	hashAlg: HashAlg
+	aIsZero: Bool
+	n0P: U32
+	n0N: U32
+	p: Slice[U32]
+	pM2: Slice[U32]
+	b: Slice[U32]
+	n: Slice[U32]
+	nM2: Slice[U32]
+	gx: Slice[U32]
+	gy: Slice[U32]
+	r2P: Slice[U32]
+	r2N: Slice[U32]
+	oneP: Slice[U32]
+	oneN: Slice[U32]
+}
+
+fun GetEcParams(curve: EcCurve) -> EcParams {
+	match curve {
+		.P256 => EcParams{
+			k: 8
+			byteLen: 32
+			hashAlg: .Sha256
+			aIsZero: false
+			n0P: P256_N0_P
+			n0N: P256_N0_N
+			p: P256_P
+			pM2: P256_P_M2
+			b: P256_B
+			n: P256_N
+			nM2: P256_N_M2
+			gx: P256_GX
+			gy: P256_GY
+			r2P: P256_R2_P
+			r2N: P256_R2_N
+			oneP: P256_ONE_P
+			oneN: P256_ONE_N
+		}
+		.P384 => EcParams{
+			k: 12
+			byteLen: 48
+			hashAlg: .Sha384
+			aIsZero: false
+			n0P: P384_N0_P
+			n0N: P384_N0_N
+			p: P384_P
+			pM2: P384_P_M2
+			b: P384_B
+			n: P384_N
+			nM2: P384_N_M2
+			gx: P384_GX
+			gy: P384_GY
+			r2P: P384_R2_P
+			r2N: P384_R2_N
+			oneP: P384_ONE_P
+			oneN: P384_ONE_N
+		}
+		.Secp256k1 => EcParams{
+			k: 8
+			byteLen: 32
+			hashAlg: .Sha256
+			aIsZero: true
+			n0P: K1_N0_P
+			n0N: K1_N0_N
+			p: K1_P
+			pM2: K1_P_M2
+			b: K1_B
+			n: K1_N
+			nM2: K1_N_M2
+			gx: K1_GX
+			gy: K1_GY
+			r2P: K1_R2_P
+			r2N: K1_R2_N
+			oneP: K1_ONE_P
+			oneN: K1_ONE_N
+		}
+	}
+}
+
+/// Jacobian projective point `(X : Y : Z)` with coordinates in Montgomery domain mod `p`.
+struct JacPoint {
+	x: List[U32]
+	y: List[U32]
+	z: List[U32]
+	inf: Bool
+}
+
+fun JacInfinity(k: I64) -> JacPoint {
+	JacPoint{
+		x: ZeroLimbs(k)
+		y: ZeroLimbs(k)
+		z: ZeroLimbs(k)
+		inf: true
+	}
+}
+
+fun JacFromAffinePlain(x: Slice[U32], y: Slice[U32], cp: EcParams) -> JacPoint {
+	let k = cp.k
+	let tmp = ZeroLimbs(k + 2)
+	let xIn = ZeroLimbs(k)
+	let yIn = ZeroLimbs(k)
+	CopyFixed(xIn, x, k)
+	CopyFixed(yIn, y, k)
+	let xm = ZeroLimbs(k)
+	let ym = ZeroLimbs(k)
+	let zm = ZeroLimbs(k)
+	MontMulInto(xIn.AsSlice(), cp.r2P, cp.p, cp.n0P, k, xm, tmp)
+	MontMulInto(yIn.AsSlice(), cp.r2P, cp.p, cp.n0P, k, ym, tmp)
+	CopyFixed(zm, cp.oneP, k)
+	JacPoint{
+		x: xm
+		y: ym
+		z: zm
+		inf: false
+	}
+}
+
+@NoGC
+fun FixedIsZero(a: Slice[U32], k: I64) -> Bool {
+	var i: I64 = 0
+	for i < k {
+		if a[i] != 0u32 { return false }
+		i += 1
+	}
+	true
+}
+
+@NoGC
+fun FixedEq(a: Slice[U32], b: Slice[U32], k: I64) -> Bool {
+	var i: I64 = 0
+	for i < k {
+		if a[i] != b[i] { return false }
+		i += 1
+	}
+	true
+}
+
+/// Returns true when plain affine point `(x, y)` lies on curve `cp` and is in range `[0, p)`.
+fun IsValidCurvePoint(x: Slice[U32], y: Slice[U32], cp: EcParams) -> Bool {
+	if BigCmp(x, cp.p) >= 0 || BigCmp(y, cp.p) >= 0 { return false }
+	let k = cp.k
+	let tmp = ZeroLimbs(k + 2)
+	let xi = ZeroLimbs(k)
+	let yi = ZeroLimbs(k)
+	let bi = ZeroLimbs(k)
+	CopyFixed(xi, x, k)
+	CopyFixed(yi, y, k)
+	CopyFixed(bi, cp.b, k)
+	let xm = ZeroLimbs(k)
+	let ym = ZeroLimbs(k)
+	let bm = ZeroLimbs(k)
+	MontMulInto(xi.AsSlice(), cp.r2P, cp.p, cp.n0P, k, xm, tmp)
+	MontMulInto(yi.AsSlice(), cp.r2P, cp.p, cp.n0P, k, ym, tmp)
+	MontMulInto(bi.AsSlice(), cp.r2P, cp.p, cp.n0P, k, bm, tmp)
+	// lhs = y^2
+	let lhs = ZeroLimbs(k)
+	MontMulInto(ym.AsSlice(), ym.AsSlice(), cp.p, cp.n0P, k, lhs, tmp)
+	// rhs = x^3 + a*x + b
+	let x2 = ZeroLimbs(k)
+	let rhs = ZeroLimbs(k)
+	MontMulInto(xm.AsSlice(), xm.AsSlice(), cp.p, cp.n0P, k, x2, tmp)
+	MontMulInto(x2.AsSlice(), xm.AsSlice(), cp.p, cp.n0P, k, rhs, tmp)
+	if !cp.aIsZero {
+		// a = -3 mod p => subtract 3*x
+		let twoX = ZeroLimbs(k)
+		let threeX = ZeroLimbs(k)
+		FpAddInto(xm.AsSlice(), xm.AsSlice(), cp.p, k, twoX)
+		FpAddInto(twoX.AsSlice(), xm.AsSlice(), cp.p, k, threeX)
+		FpSubInto(rhs.AsSlice(), threeX.AsSlice(), cp.p, k, rhs)
+	}
+	FpAddInto(rhs.AsSlice(), bm.AsSlice(), cp.p, k, rhs)
+	FixedEq(lhs.AsSlice(), rhs.AsSlice(), k)
+}
+
+/// Reusable local scratch buffers for Jacobian elliptic curve point arithmetic (P5, safe slices).
+struct EcScratch {
+	tmp: List[U32]
+	a: List[U32]
+	b: List[U32]
+	c: List[U32]
+	d: List[U32]
+	e: List[U32]
+	f: List[U32]
+	t1: List[U32]
+	t2: List[U32]
+	u1: List[U32]
+	u2: List[U32]
+	s1: List[U32]
+	s2: List[U32]
+	z1z1: List[U32]
+	z2z2: List[U32]
+	ox: List[U32]
+	oy: List[U32]
+	oz: List[U32]
+}
+
+fun EcScratchNew(k: I64) -> EcScratch {
+	EcScratch{
+		tmp: ZeroLimbs(k + 2)
+		a: ZeroLimbs(k)
+		b: ZeroLimbs(k)
+		c: ZeroLimbs(k)
+		d: ZeroLimbs(k)
+		e: ZeroLimbs(k)
+		f: ZeroLimbs(k)
+		t1: ZeroLimbs(k)
+		t2: ZeroLimbs(k)
+		u1: ZeroLimbs(k)
+		u2: ZeroLimbs(k)
+		s1: ZeroLimbs(k)
+		s2: ZeroLimbs(k)
+		z1z1: ZeroLimbs(k)
+		z2z2: ZeroLimbs(k)
+		ox: ZeroLimbs(k)
+		oy: ZeroLimbs(k)
+		oz: ZeroLimbs(k)
+	}
+}
+
+@NoGC
+fun CopyLimbs(dst: List[U32], src: List[U32], k: I64) {
+	var i: I64 = 0
+	for i < k {
+		dst.Set(i, src[i])
+		i += 1
+	}
+}
+
+@NoGC
+fun CopyPoint(dst: JacPoint, src: JacPoint, k: I64) {
+	CopyLimbs(dst.x, src.x, k)
+	CopyLimbs(dst.y, src.y, k)
+	CopyLimbs(dst.z, src.z, k)
+}
+
+/// Jacobian point doubling using pre-allocated scratch buffers (zero heap allocation).
+/// `dst` MAY alias `pt`. Returns true if the output is the point at infinity.
+@NoGC
+fun JacDoubleInto(pt: JacPoint, ptInf: Bool, cp: EcParams, dst: JacPoint, sc: EcScratch) -> Bool {
+	let k = cp.k
+	if ptInf || FixedIsZero(pt.y.AsSlice(), k) { return true }
+	let p = cp.p
+	let n0 = cp.n0P
+	if cp.aIsZero {
+		MontMulInto(pt.x.AsSlice(), pt.x.AsSlice(), p, n0, k, sc.a, sc.tmp)
+		MontMulInto(pt.y.AsSlice(), pt.y.AsSlice(), p, n0, k, sc.b, sc.tmp)
+		MontMulInto(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k, sc.c, sc.tmp)
+		FpAddInto(pt.x.AsSlice(), sc.b.AsSlice(), p, k, sc.t1)
+		MontMulInto(sc.t1.AsSlice(), sc.t1.AsSlice(), p, n0, k, sc.t1, sc.tmp)
+		FpSubInto(sc.t1.AsSlice(), sc.a.AsSlice(), p, k, sc.t1)
+		FpSubInto(sc.t1.AsSlice(), sc.c.AsSlice(), p, k, sc.t1)
+		FpAddInto(sc.t1.AsSlice(), sc.t1.AsSlice(), p, k, sc.d)
+		FpAddInto(sc.a.AsSlice(), sc.a.AsSlice(), p, k, sc.e)
+		FpAddInto(sc.e.AsSlice(), sc.a.AsSlice(), p, k, sc.e)
+		MontMulInto(sc.e.AsSlice(), sc.e.AsSlice(), p, n0, k, sc.f, sc.tmp)
+		FpSubInto(sc.f.AsSlice(), sc.d.AsSlice(), p, k, sc.ox)
+		FpSubInto(sc.ox.AsSlice(), sc.d.AsSlice(), p, k, sc.ox)
+		FpSubInto(sc.d.AsSlice(), sc.ox.AsSlice(), p, k, sc.t1)
+		MontMulInto(sc.e.AsSlice(), sc.t1.AsSlice(), p, n0, k, sc.oy, sc.tmp)
+		FpAddInto(sc.c.AsSlice(), sc.c.AsSlice(), p, k, sc.c)
+		FpAddInto(sc.c.AsSlice(), sc.c.AsSlice(), p, k, sc.c)
+		FpAddInto(sc.c.AsSlice(), sc.c.AsSlice(), p, k, sc.c)
+		FpSubInto(sc.oy.AsSlice(), sc.c.AsSlice(), p, k, sc.oy)
+		MontMulInto(pt.y.AsSlice(), pt.z.AsSlice(), p, n0, k, sc.oz, sc.tmp)
+		FpAddInto(sc.oz.AsSlice(), sc.oz.AsSlice(), p, k, sc.oz)
+		CopyLimbs(dst.x, sc.ox, k)
+		CopyLimbs(dst.y, sc.oy, k)
+		CopyLimbs(dst.z, sc.oz, k)
+		return false
+	}
+	MontMulInto(pt.z.AsSlice(), pt.z.AsSlice(), p, n0, k, sc.a, sc.tmp)
+	MontMulInto(pt.y.AsSlice(), pt.y.AsSlice(), p, n0, k, sc.b, sc.tmp)
+	MontMulInto(pt.x.AsSlice(), sc.b.AsSlice(), p, n0, k, sc.c, sc.tmp)
+	FpSubInto(pt.x.AsSlice(), sc.a.AsSlice(), p, k, sc.t1)
+	FpAddInto(pt.x.AsSlice(), sc.a.AsSlice(), p, k, sc.t2)
+	MontMulInto(sc.t1.AsSlice(), sc.t2.AsSlice(), p, n0, k, sc.d, sc.tmp)
+	FpAddInto(sc.d.AsSlice(), sc.d.AsSlice(), p, k, sc.t1)
+	FpAddInto(sc.t1.AsSlice(), sc.d.AsSlice(), p, k, sc.d)
+	FpAddInto(sc.c.AsSlice(), sc.c.AsSlice(), p, k, sc.e)
+	FpAddInto(sc.e.AsSlice(), sc.e.AsSlice(), p, k, sc.e)
+	FpAddInto(sc.e.AsSlice(), sc.e.AsSlice(), p, k, sc.f)
+	MontMulInto(sc.d.AsSlice(), sc.d.AsSlice(), p, n0, k, sc.ox, sc.tmp)
+	FpSubInto(sc.ox.AsSlice(), sc.f.AsSlice(), p, k, sc.ox)
+	FpAddInto(pt.y.AsSlice(), pt.z.AsSlice(), p, k, sc.oz)
+	MontMulInto(sc.oz.AsSlice(), sc.oz.AsSlice(), p, n0, k, sc.oz, sc.tmp)
+	FpSubInto(sc.oz.AsSlice(), sc.b.AsSlice(), p, k, sc.oz)
+	FpSubInto(sc.oz.AsSlice(), sc.a.AsSlice(), p, k, sc.oz)
+	FpSubInto(sc.e.AsSlice(), sc.ox.AsSlice(), p, k, sc.t1)
+	MontMulInto(sc.d.AsSlice(), sc.t1.AsSlice(), p, n0, k, sc.oy, sc.tmp)
+	MontMulInto(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k, sc.t2, sc.tmp)
+	FpAddInto(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k, sc.t2)
+	FpAddInto(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k, sc.t2)
+	FpAddInto(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k, sc.t2)
+	FpSubInto(sc.oy.AsSlice(), sc.t2.AsSlice(), p, k, sc.oy)
+	CopyLimbs(dst.x, sc.ox, k)
+	CopyLimbs(dst.y, sc.oy, k)
+	CopyLimbs(dst.z, sc.oz, k)
+	false
+}
+
+/// Jacobian point addition using pre-allocated scratch buffers (zero heap allocation).
+/// `dst` MAY alias `p1` or `p2`. Returns true if the output is the point at infinity.
+@NoGC
+fun JacAddInto(p1: JacPoint, p1Inf: Bool, p2: JacPoint, p2Inf: Bool, cp: EcParams, dst: JacPoint, sc: EcScratch) -> Bool {
+	let k = cp.k
+	if p1Inf {
+		if p2Inf { return true }
+		CopyPoint(dst, p2, k)
+		return false
+	}
+	if p2Inf {
+		CopyPoint(dst, p1, k)
+		return false
+	}
+	let p = cp.p
+	let n0 = cp.n0P
+	MontMulInto(p1.z.AsSlice(), p1.z.AsSlice(), p, n0, k, sc.z1z1, sc.tmp)
+	MontMulInto(p2.z.AsSlice(), p2.z.AsSlice(), p, n0, k, sc.z2z2, sc.tmp)
+	MontMulInto(p1.x.AsSlice(), sc.z2z2.AsSlice(), p, n0, k, sc.u1, sc.tmp)
+	MontMulInto(p2.x.AsSlice(), sc.z1z1.AsSlice(), p, n0, k, sc.u2, sc.tmp)
+	MontMulInto(p1.y.AsSlice(), p2.z.AsSlice(), p, n0, k, sc.s1, sc.tmp)
+	MontMulInto(sc.s1.AsSlice(), sc.z2z2.AsSlice(), p, n0, k, sc.s1, sc.tmp)
+	MontMulInto(p2.y.AsSlice(), p1.z.AsSlice(), p, n0, k, sc.s2, sc.tmp)
+	MontMulInto(sc.s2.AsSlice(), sc.z1z1.AsSlice(), p, n0, k, sc.s2, sc.tmp)
+	if FixedEq(sc.u1.AsSlice(), sc.u2.AsSlice(), k) {
+		if !FixedEq(sc.s1.AsSlice(), sc.s2.AsSlice(), k) { return true }
+		return JacDoubleInto(p1, false, cp, dst, sc)
+	}
+	FpSubInto(sc.u2.AsSlice(), sc.u1.AsSlice(), p, k, sc.a)
+	FpAddInto(sc.a.AsSlice(), sc.a.AsSlice(), p, k, sc.b)
+	MontMulInto(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k, sc.c, sc.tmp)
+	MontMulInto(sc.a.AsSlice(), sc.c.AsSlice(), p, n0, k, sc.d, sc.tmp)
+	FpSubInto(sc.s2.AsSlice(), sc.s1.AsSlice(), p, k, sc.e)
+	FpAddInto(sc.e.AsSlice(), sc.e.AsSlice(), p, k, sc.e)
+	MontMulInto(sc.u1.AsSlice(), sc.c.AsSlice(), p, n0, k, sc.f, sc.tmp)
+	MontMulInto(sc.e.AsSlice(), sc.e.AsSlice(), p, n0, k, sc.ox, sc.tmp)
+	FpSubInto(sc.ox.AsSlice(), sc.d.AsSlice(), p, k, sc.ox)
+	FpSubInto(sc.ox.AsSlice(), sc.f.AsSlice(), p, k, sc.ox)
+	FpSubInto(sc.ox.AsSlice(), sc.f.AsSlice(), p, k, sc.ox)
+	FpSubInto(sc.f.AsSlice(), sc.ox.AsSlice(), p, k, sc.t1)
+	MontMulInto(sc.e.AsSlice(), sc.t1.AsSlice(), p, n0, k, sc.oy, sc.tmp)
+	MontMulInto(sc.s1.AsSlice(), sc.d.AsSlice(), p, n0, k, sc.t2, sc.tmp)
+	FpAddInto(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k, sc.t2)
+	FpSubInto(sc.oy.AsSlice(), sc.t2.AsSlice(), p, k, sc.oy)
+	FpAddInto(p1.z.AsSlice(), p2.z.AsSlice(), p, k, sc.oz)
+	MontMulInto(sc.oz.AsSlice(), sc.oz.AsSlice(), p, n0, k, sc.oz, sc.tmp)
+	FpSubInto(sc.oz.AsSlice(), sc.z1z1.AsSlice(), p, k, sc.oz)
+	FpSubInto(sc.oz.AsSlice(), sc.z2z2.AsSlice(), p, k, sc.oz)
+	MontMulInto(sc.oz.AsSlice(), sc.a.AsSlice(), p, n0, k, sc.oz, sc.tmp)
+	CopyLimbs(dst.x, sc.ox, k)
+	CopyLimbs(dst.y, sc.oy, k)
+	CopyLimbs(dst.z, sc.oz, k)
+	false
+}
+
+/// Jacobian point addition (allocating convenience wrapper).
+fun JacAdd(p1: JacPoint, p2: JacPoint, cp: EcParams) -> JacPoint {
+	let sc = EcScratchNew(cp.k)
+	let out = JacInfinity(cp.k)
+	let inf = JacAddInto(p1, p1.inf, p2, p2.inf, cp, out, sc)
+	JacPoint{
+		x: out.x
+		y: out.y
+		z: out.z
+		inf: inf
+	}
+}
+
+/// Plain affine coordinate pair.
+struct LimbPair {
+	a: List[U32]
+	b: List[U32]
+}
+
+/// Converts a non-infinity Jacobian point to canonical plain affine `(x, y)` coordinates.
+fun JacToAffinePlain(pt: JacPoint, cp: EcParams) -> LimbPair {
+	let k = cp.k
+	let p = cp.p
+	let n0 = cp.n0P
+	let tmp = ZeroLimbs(k + 2)
+	let onePlain = ZeroLimbs(k)
+	onePlain.Set(0, 1u32)
+	let zPlain = ZeroLimbs(k)
+	MontMulInto(pt.z.AsSlice(), onePlain.AsSlice(), p, n0, k, zPlain, tmp)
+	let zInvPlain = MontModPowWindow(zPlain.AsSlice(), cp.pM2, p, cp.r2P, cp.oneP, n0, k)
+	let zInvIn = ZeroLimbs(k)
+	CopyFixed(zInvIn, zInvPlain.AsSlice(), k)
+	let zInv = ZeroLimbs(k)
+	MontMulInto(zInvIn.AsSlice(), cp.r2P, p, n0, k, zInv, tmp)
+	let zInv2 = ZeroLimbs(k)
+	let zInv3 = ZeroLimbs(k)
+	MontMulInto(zInv.AsSlice(), zInv.AsSlice(), p, n0, k, zInv2, tmp)
+	MontMulInto(zInv2.AsSlice(), zInv.AsSlice(), p, n0, k, zInv3, tmp)
+	let xm = ZeroLimbs(k)
+	let ym = ZeroLimbs(k)
+	MontMulInto(pt.x.AsSlice(), zInv2.AsSlice(), p, n0, k, xm, tmp)
+	MontMulInto(pt.y.AsSlice(), zInv3.AsSlice(), p, n0, k, ym, tmp)
+	let xOut = ZeroLimbs(k)
+	let yOut = ZeroLimbs(k)
+	MontMulInto(xm.AsSlice(), onePlain.AsSlice(), p, n0, k, xOut, tmp)
+	MontMulInto(ym.AsSlice(), onePlain.AsSlice(), p, n0, k, yOut, tmp)
+	BigTrim(xOut)
+	BigTrim(yOut)
+	LimbPair{ a: xOut; b: yOut }
+}
+
+/// Scalar multiplication `scalar * pt` using Montgomery ladder with pre-allocated scratch buffers.
+fun JacScalarMul(scalar: Slice[U32], pt: JacPoint, cp: EcParams) -> JacPoint {
+	let k = cp.k
+	let bits = cp.byteLen * 8
+	let sc = EcScratchNew(k)
+	let r0 = JacInfinity(k)
+	var r0Inf = true
+	let r1 = JacInfinity(k)
+	CopyPoint(r1, pt, k)
+	var r1Inf = pt.inf
+	var i = bits - 1
+	for i >= 0 {
+		if BigBitAt(scalar, i) {
+			r0Inf = JacAddInto(r0, r0Inf, r1, r1Inf, cp, r0, sc)
+			r1Inf = JacDoubleInto(r1, r1Inf, cp, r1, sc)
+		} else {
+			r1Inf = JacAddInto(r0, r0Inf, r1, r1Inf, cp, r1, sc)
+			r0Inf = JacDoubleInto(r0, r0Inf, cp, r0, sc)
+		}
+		i -= 1
+	}
+	JacPoint{
+		x: r0.x
+		y: r0.y
+		z: r0.z
+		inf: r0Inf
+	}
+}

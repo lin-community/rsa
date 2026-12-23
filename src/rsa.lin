@@ -1,0 +1,14 @@
+//! Pure-Lin RSA-2048/3072/4096 (PKCS#1 v1.5, PSS, OAEP) and deterministic RFC 6979 ECDSA (P-256, P-384, secp256k1).
+//!
+//! Built on `lin-community/asn1` and `lin-community/crypto` with an internal
+//! `@NoGC` Base-2^32 unsigned big-integer and CIOS Montgomery modular exponentiation core.
+//! Zero FFI, zero raw pointers, zero external commands.
+
+/// Minimum accepted RSA modulus bit length (defense against factorable weak keys).
+pub const RSA_MIN_BITS: I64 = 2048
+
+/// Maximum accepted RSA modulus bit length (pre-allocation budget).
+pub const RSA_MAX_BITS: I64 = 4096
+
+/// Maximum accepted PEM/DER input size in bytes.
+pub const MAX_KEY_BYTES: I64 = 32768

@@ -1,0 +1,267 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import crypto
+
+fun AdvHex(h: String) -> List[U8] {
+	match crypto.HexToBytes(h) {
+		.Ok(b) => b
+		.Err(e) => panic ("hex decode failed: " + e)
+	}
+}
+
+fun AdvPub() -> RsaPublicKey {
+	match ParsePublicPem(VEC_RSA2048_SPKI_PEM) {
+		.Ok(k) => k
+		.Err(e) => panic ("pub parse failed: " + e.ToString())
+	}
+}
+
+fun AdvPriv() -> RsaPrivateKey {
+	match ParsePrivatePem(VEC_RSA2048_PRIV_PK8_PEM) {
+		.Ok(k) => k
+		.Err(e) => panic ("priv parse failed: " + e.ToString())
+	}
+}
+
+// Placed FIRST per C19 to avoid race-detector allocation accumulation.
+// WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 (C19 token gate with capacity == worker count
+// advances LinRaceSync epoch across GC address reuse without serializing the 4 workers).
+@Test
+fun TestConcurrentRace4Workers(t: ^testing.Test) {
+	let pubKey = AdvPub()
+	let msg = "hello lin rsa".Bytes()
+	let sigPkcs1 = AdvHex(VEC_SIG256_HEX)
+	let sigPss = AdvHex(VEC_PSS256_HEX)
+	let ecPriv = match EcPrivateKeyFromBytes(.P256, AdvHex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721").AsSlice()) {
+		.Ok(k) => k
+		.Err(e) => panic ("ec priv failed: " + e.ToString())
+	}
+	let ecPub = ecPriv.pubKey
+	let sampleMsg = "sample".Bytes()
+
+	let gate = Channel[I64].New(4)
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+	_ = gate <- 1
+	let t1 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 20 {
+			let tok = <-gate ?? 1
+			if VerifyPkcs1v15(pubKey, .Sha256, msg, sigPkcs1.AsSlice()) {
+				okCount += 1
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		okCount
+	}
+	let t2 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 20 {
+			let tok = <-gate ?? 1
+			if VerifyPss(pubKey, .Sha256, msg, sigPss.AsSlice()) {
+				okCount += 1
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		okCount
+	}
+	let t3 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 6 {
+			let tok = <-gate ?? 1
+			match EcdsaSign(ecPriv, sampleMsg) {
+				.Ok(s) => {
+					if EcdsaVerify(ecPub, sampleMsg, s.AsSlice()) {
+						okCount += 1
+					}
+				}
+				.Err(_) => {}
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		okCount
+	}
+	let t4 = spawn {
+		var okCount: I64 = 0
+		var i: I64 = 0
+		for i < 20 {
+			let tok = <-gate ?? 1
+			if !VerifyPkcs1v15(pubKey, .Sha384, msg, sigPkcs1.AsSlice()) {
+				okCount += 1
+			}
+			_ = gate <- tok
+			i += 1
+		}
+		okCount
+	}
+	let r1 = t1.Join()
+	let r2 = t2.Join()
+	let r3 = t3.Join()
+	let r4 = t4.Join()
+	t.Equal(r1, 20)
+	t.Equal(r2, 20)
+	t.Equal(r3, 6)
+	t.Equal(r4, 20)
+}
+
+@Test
+fun TestRejectWeakAndMalformedRsaKeys(t: ^testing.Test) {
+	// Reject 1024-bit public key (< 2048).
+	match ParsePublicPem(VEC_RSA1024_SPKI_PEM) {
+		.Ok(_) => t.Fail("expected 1024-bit public key rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+	// Reject 1024-bit private key (< 2048).
+	match ParsePrivatePem(VEC_RSA1024_PRIV_PK1_PEM) {
+		.Ok(_) => t.Fail("expected 1024-bit private key rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+	// Reject even public exponent (e = 2).
+	match ParsePublicPem(VEC_RSA2048_BAD_E2_PEM) {
+		.Ok(_) => t.Fail("expected e=2 rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+	// Reject wrong PEM label.
+	match ParsePublicPem(VEC_RSA2048_PRIV_PK1_PEM) {
+		.Ok(_) => t.Fail("expected wrong PEM label rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.UnsupportedAlgorithm)
+	}
+	// Reject malformed / empty PEM.
+	match ParsePublicPem("not a pem") {
+		.Ok(_) => t.Fail("expected malformed PEM rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+}
+
+@Test
+fun TestPkcs1v15BleichenbacherAndTamperDefense(t: ^testing.Test) {
+	let pubKey = AdvPub()
+	let msg = "hello lin rsa".Bytes()
+
+	// Valid DigestInfo + extra trailing byte (shortened PS) must be REJECTED.
+	let sigBb = AdvHex(VEC_SIG_BB_HEX)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, sigBb.AsSlice()))
+
+	// DigestInfo missing NULL parameter (05 00 omitted) must be REJECTED.
+	let sigNoNull = AdvHex(VEC_SIG_NONULL_HEX)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, sigNoNull.AsSlice()))
+
+	// Wrong padding block type (0x02 instead of 0x01) must be REJECTED.
+	let sigBadPad = AdvHex(VEC_SIG_BADPAD_HEX)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, sigBadPad.AsSlice()))
+
+	// Wrong message, wrong hash alg, flipped bit, truncated sig, oversized sig.
+	let sigOk = AdvHex(VEC_SIG256_HEX)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, "hello lin rsb".Bytes(), sigOk.AsSlice()))
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha384, msg, sigOk.AsSlice()))
+	let flipped = BytesFromSlice(sigOk.AsSlice())
+	flipped.Set(10, flipped[10] ^ 0x01u8)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, flipped.AsSlice()))
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, sigOk.AsSlice()[0..255]))
+	let tooLong = BytesFromSlice(sigOk.AsSlice())
+	tooLong.Push(0x00u8)
+	t.Equal(false, VerifyPkcs1v15(pubKey, .Sha256, msg, tooLong.AsSlice()))
+}
+
+@Test
+fun TestPssAndOaepAdversarial(t: ^testing.Test) {
+	let pubKey = AdvPub()
+	let privKey = AdvPriv()
+	let msg = "hello lin rsa".Bytes()
+
+	// PSS rejections: wrong msg, wrong alg, flipped byte, bad length.
+	let pssOk = AdvHex(VEC_PSS256_HEX)
+	t.Equal(false, VerifyPss(pubKey, .Sha256, "tampered".Bytes(), pssOk.AsSlice()))
+	t.Equal(false, VerifyPss(pubKey, .Sha512, msg, pssOk.AsSlice()))
+	let pssBad = BytesFromSlice(pssOk.AsSlice())
+	pssBad.Set(255, pssBad[255] ^ 0x01u8)
+	t.Equal(false, VerifyPss(pubKey, .Sha256, msg, pssBad.AsSlice()))
+	t.Equal(false, VerifyPss(pubKey, .Sha256, msg, pssOk.AsSlice()[0..254]))
+
+	// OAEP: wrong label, flipped ciphertext, truncated ciphertext -> uniform .InvalidPadding.
+	let ct = AdvHex(VEC_OAEP256_HEX)
+	match DecryptOaep(privKey, .Sha256, ct.AsSlice(), "wrong-label".Bytes()) {
+		.Ok(_) => t.Fail("expected wrong label failure")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidPadding)
+	}
+	let ctBad = BytesFromSlice(ct.AsSlice())
+	ctBad.Set(5, ctBad[5] ^ 0x80u8)
+	match DecryptOaep(privKey, .Sha256, ctBad.AsSlice(), "lin-label".Bytes()) {
+		.Ok(_) => t.Fail("expected tampered ciphertext failure")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidPadding)
+	}
+	match DecryptOaep(privKey, .Sha256, ct.AsSlice()[0..200], "lin-label".Bytes()) {
+		.Ok(_) => t.Fail("expected truncated ciphertext failure")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidPadding)
+	}
+
+	// OAEP message size boundary: maxMsgLen (190) ok, maxMsgLen + 1 (191) -> .LimitExceeded.
+	let overMsg = List[U8].WithCapacity(191)
+	var i: I64 = 0
+	for i < 191 {
+		overMsg.Push(0x41u8)
+		i += 1
+	}
+	let emptyLabel: List[U8] = []
+	match EncryptOaep(pubKey, .Sha256, overMsg.AsSlice(), emptyLabel.AsSlice()) {
+		.Ok(_) => t.Fail("expected OAEP oversize rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.LimitExceeded)
+	}
+}
+
+@Test
+fun TestEcdsaDerStrictnessAndCurveValidation(t: ^testing.Test) {
+	let priv = match EcPrivateKeyFromBytes(.P256, AdvHex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721").AsSlice()) {
+		.Ok(k) => k
+		.Err(e) => panic ("ec priv: " + e.ToString())
+	}
+	let pubKey = priv.pubKey
+	let msg = "sample".Bytes()
+	let validDer = match EcdsaSign(priv, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("ec sign: " + e.ToString())
+	}
+	t.Equal(true, EcdsaVerify(pubKey, msg, validDer.AsSlice()))
+
+	// Trailing byte appended to valid DER signature MUST be rejected.
+	let trailing = BytesFromSlice(validDer.AsSlice())
+	trailing.Push(0x00u8)
+	t.Equal(false, EcdsaVerify(pubKey, msg, trailing.AsSlice()))
+
+	// Non-canonical DER INTEGER with redundant leading 0x00 (SEQUENCE { INTEGER 0x0001, INTEGER 0x01 }).
+	let nonCanon: List[U8] = [0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8, 0x01u8, 0x02u8, 0x01u8, 0x01u8]
+	t.Equal(false, EcdsaVerify(pubKey, msg, nonCanon.AsSlice()))
+
+	// Negative DER INTEGER (0x80 high bit without 0x00 pad).
+	let negInt: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x80u8, 0x02u8, 0x01u8, 0x01u8]
+	t.Equal(false, EcdsaVerify(pubKey, msg, negInt.AsSlice()))
+
+	// Zero r or s rejected.
+	let zeroR: List[U8] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x00u8, 0x02u8, 0x01u8, 0x01u8]
+	t.Equal(false, EcdsaVerify(pubKey, msg, zeroR.AsSlice()))
+
+	// Wrong message rejected.
+	t.Equal(false, EcdsaVerify(pubKey, "other".Bytes(), validDer.AsSlice()))
+
+	// Off-curve public key rejected.
+	let badX = AdvHex("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6")
+	let badY = AdvHex("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462298")
+	match EcPublicKeyFromCoords(.P256, badX.AsSlice(), badY.AsSlice()) {
+		.Ok(_) => t.Fail("expected off-curve point rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+	// Scalar d == 0 rejected.
+	let zeroD = AdvHex("0000000000000000000000000000000000000000000000000000000000000000")
+	match EcPrivateKeyFromBytes(.P256, zeroD.AsSlice()) {
+		.Ok(_) => t.Fail("expected d=0 rejection")
+		.Err(e) => t.Equal(e.kind, RsaErrorKind.InvalidKey)
+	}
+}

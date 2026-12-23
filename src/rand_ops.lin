@@ -1,0 +1,55 @@
+//! OS CSPRNG-backed wrappers for randomized RSA-PSS, RSAES-OAEP, and ECDSA key generation.
+//!
+//! Gated to targets where `std.rand.RandomBytes` is available (Windows, Unix, WASI)
+//! so the deterministic core compiles cleanly on `js-none` and `wasm32-none`.
+
+@file:When(BuildTarget.OS == .Windows || BuildTarget.IS_UNIX || BuildTarget.ARCH == .Wasm32 && BuildTarget.OS == .Wasi)
+
+import std.rand
+
+/// Signs `msg` using RSASSA-PSS (RFC 8017 §8.1.1) with a fresh OS CSPRNG salt of length `HashLen(alg)`.
+pub fun SignPss(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8]) -> List[U8] ! RsaError {
+	let hLen = HashLen(alg)
+	let salt = match rand.RandomBytes(hLen) {
+		.Ok(b) => b
+		.Err(_) => return .Err(RsaError.New(.Crypto, "OS CSPRNG failed generating PSS salt"))
+	}
+	let res = SignPssWithSalt(priv, alg, msg, salt.AsSlice())
+	ZeroizeBytes(salt)
+	res
+}
+
+/// Encrypts `msg` under `pubKey` using RSAES-OAEP (RFC 8017 §7.1.1) with a fresh OS CSPRNG seed.
+pub fun EncryptOaep(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], label: Slice[U8]) -> List[U8] ! RsaError {
+	let hLen = HashLen(alg)
+	let seed = match rand.RandomBytes(hLen) {
+		.Ok(b) => b
+		.Err(_) => return .Err(RsaError.New(.Crypto, "OS CSPRNG failed generating OAEP seed"))
+	}
+	let res = EncryptOaepWithSeed(pubKey, alg, msg, label, seed.AsSlice())
+	ZeroizeBytes(seed)
+	res
+}
+
+/// Generates a fresh ECDSA key pair on `curve` using the OS CSPRNG (`std.rand.RandomBytes`).
+pub fun GenerateEcKey(curve: EcCurve) -> EcPrivateKey ! RsaError {
+	let cp = GetEcParams(curve)
+	var attempt: I64 = 0
+	for attempt < 128 {
+		let dBytes = match rand.RandomBytes(cp.byteLen) {
+			.Ok(b) => b
+			.Err(_) => return .Err(RsaError.New(.Crypto, "OS CSPRNG failed generating EC private key"))
+		}
+		let d = BigFromBeBytes(dBytes.AsSlice())
+		if !BigIsZero(d.AsSlice()) && BigCmp(d.AsSlice(), cp.n) < 0 {
+			let res = EcPrivateKeyFromBytes(curve, dBytes.AsSlice())
+			ZeroizeBytes(dBytes)
+			ZeroizeLimbs(d)
+			return res
+		}
+		ZeroizeBytes(dBytes)
+		ZeroizeLimbs(d)
+		attempt += 1
+	}
+	.Err(RsaError.New(.Crypto, "EC key generation exhausted rejection-sampling budget"))
+}

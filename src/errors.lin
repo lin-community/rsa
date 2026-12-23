@@ -1,0 +1,264 @@
+//! Structured error types, algorithm enums, key types, and shared byte/hash/MGF1 helpers.
+
+import crypto
+
+/// Classification of errors returned by RSA and ECDSA operations.
+pub enum RsaErrorKind {
+	InvalidKey
+	InvalidSignature
+	InvalidPadding
+	UnsupportedAlgorithm
+	LimitExceeded
+	Crypto
+}
+
+def RsaErrorKind: Eq {
+	/// Returns true when both error kinds match.
+	pub fun Eq(self, other: RsaErrorKind) -> Bool {
+		match self {
+			.InvalidKey => match other {
+				.InvalidKey => true
+				_ => false
+			}
+			.InvalidSignature => match other {
+				.InvalidSignature => true
+				_ => false
+			}
+			.InvalidPadding => match other {
+				.InvalidPadding => true
+				_ => false
+			}
+			.UnsupportedAlgorithm => match other {
+				.UnsupportedAlgorithm => true
+				_ => false
+			}
+			.LimitExceeded => match other {
+				.LimitExceeded => true
+				_ => false
+			}
+			.Crypto => match other {
+				.Crypto => true
+				_ => false
+			}
+		}
+	}
+}
+
+def RsaErrorKind: ToString {
+	/// Returns a stable lowercase label for this error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidKey => "invalid_key"
+			.InvalidSignature => "invalid_signature"
+			.InvalidPadding => "invalid_padding"
+			.UnsupportedAlgorithm => "unsupported_algorithm"
+			.LimitExceeded => "limit_exceeded"
+			.Crypto => "crypto"
+		}
+	}
+}
+
+/// Structured error returned by all fallible functions in `rsa`.
+pub struct RsaError {
+	pub kind: RsaErrorKind
+	pub message: String
+}
+
+def RsaError {
+	/// Constructs a new `RsaError`.
+	pub fun New(kind: RsaErrorKind, message: String) -> RsaError {
+		RsaError{ kind: kind; message: message }
+	}
+}
+
+def RsaError: ToString {
+	/// Formats this error as `kind: message`.
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Supported SHA-2 hash algorithms for RSA signatures, OAEP, and ECDSA.
+pub enum HashAlg {
+	Sha256
+	Sha384
+	Sha512
+}
+
+def HashAlg: Eq {
+	/// Returns true when both hash algorithms match.
+	pub fun Eq(self, other: HashAlg) -> Bool {
+		match self {
+			.Sha256 => match other {
+				.Sha256 => true
+				_ => false
+			}
+			.Sha384 => match other {
+				.Sha384 => true
+				_ => false
+			}
+			.Sha512 => match other {
+				.Sha512 => true
+				_ => false
+			}
+		}
+	}
+}
+
+def HashAlg: ToString {
+	/// Returns the standard algorithm label.
+	pub fun ToString(self) -> String {
+		match self {
+			.Sha256 => "SHA-256"
+			.Sha384 => "SHA-384"
+			.Sha512 => "SHA-512"
+		}
+	}
+}
+
+/// Supported prime-order elliptic curves for ECDSA.
+pub enum EcCurve {
+	P256
+	P384
+	Secp256k1
+}
+
+def EcCurve: Eq {
+	/// Returns true when both curves match.
+	pub fun Eq(self, other: EcCurve) -> Bool {
+		match self {
+			.P256 => match other {
+				.P256 => true
+				_ => false
+			}
+			.P384 => match other {
+				.P384 => true
+				_ => false
+			}
+			.Secp256k1 => match other {
+				.Secp256k1 => true
+				_ => false
+			}
+		}
+	}
+}
+
+def EcCurve: ToString {
+	/// Returns the standard curve name.
+	pub fun ToString(self) -> String {
+		match self {
+			.P256 => "P-256"
+			.P384 => "P-384"
+			.Secp256k1 => "secp256k1"
+		}
+	}
+}
+
+// ============================================================================
+// Byte, hash, HMAC, MGF1, and constant-time helpers
+// ============================================================================
+
+/// Returns the digest output size in bytes for `alg`.
+pub fun HashLen(alg: HashAlg) -> I64 {
+	match alg {
+		.Sha256 => 32
+		.Sha384 => 48
+		.Sha512 => 64
+	}
+}
+
+/// Copies a `Slice[U8]` into a fresh owned `List[U8]`.
+fun BytesFromSlice(src: Slice[U8]) -> List[U8] {
+	let n = src.Len()
+	let out = List[U8].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(src[i])
+		i += 1
+	}
+	out
+}
+
+/// Appends every byte of `src` to `dst`.
+fun AppendBytes(dst: List[U8], src: Slice[U8]) {
+	let n = src.Len()
+	var i: I64 = 0
+	for i < n {
+		dst.Push(src[i])
+		i += 1
+	}
+}
+
+/// Best-effort zeroization of a mutable byte buffer.
+fun ZeroizeBytes(buf: List[U8]) {
+	let n = buf.Len()
+	var i: I64 = 0
+	for i < n {
+		buf.Set(i, 0u8)
+		i += 1
+	}
+}
+
+/// Constant-time equality check over two byte slices (delegating to `crypto.ConstantTimeEqual`).
+fun ConstantTimeEqSlice(a: Slice[U8], b: Slice[U8]) -> Bool {
+	let la = BytesFromSlice(a)
+	let lb = BytesFromSlice(b)
+	crypto.ConstantTimeEqual(la, lb)
+}
+
+/// Computes the hash digest of `data` using `alg`.
+pub fun HashBytes(alg: HashAlg, data: Slice[U8]) -> List[U8] {
+	let input = BytesFromSlice(data)
+	match alg {
+		.Sha256 => crypto.Sha256(input)
+		.Sha384 => crypto.Sha384(input)
+		.Sha512 => crypto.Sha512(input)
+	}
+}
+
+/// Computes HMAC over `data` under `key` using `alg`.
+fun HmacBytes(alg: HashAlg, key: Slice[U8], data: Slice[U8]) -> List[U8] {
+	let k = BytesFromSlice(key)
+	let d = BytesFromSlice(data)
+	match alg {
+		.Sha256 => crypto.HmacSha256(k, d)
+		.Sha384 => crypto.HmacSha384(k, d)
+		.Sha512 => crypto.HmacSha512(k, d)
+	}
+}
+
+/// RFC 8017 Appendix B.2.1 MGF1 mask generation function.
+fun Mgf1(seed: Slice[U8], maskLen: I64, alg: HashAlg) -> List[U8] {
+	let hLen = HashLen(alg)
+	let out = List[U8].WithCapacity(maskLen)
+	let buf = List[U8].WithCapacity(seed.Len() + 4)
+	AppendBytes(buf, seed)
+	buf.Push(0u8)
+	buf.Push(0u8)
+	buf.Push(0u8)
+	buf.Push(0u8)
+	let off = seed.Len()
+	var counter: U32 = 0u32
+	for out.Len() < maskLen {
+		buf.Set(off, (counter >> 24 & 0xFFu32) as U8)
+		buf.Set(off + 1, (counter >> 16 & 0xFFu32) as U8)
+		buf.Set(off + 2, (counter >> 8 & 0xFFu32) as U8)
+		buf.Set(off + 3, (counter & 0xFFu32) as U8)
+		let block = match alg {
+			.Sha256 => crypto.Sha256(buf)
+			.Sha384 => crypto.Sha384(buf)
+			.Sha512 => crypto.Sha512(buf)
+		}
+		var take = maskLen - out.Len()
+		if take > hLen {
+			take = hLen
+		}
+		var j: I64 = 0
+		for j < take {
+			out.Push(block[j])
+			j += 1
+		}
+		counter = counter + 1u32
+	}
+	out
+}

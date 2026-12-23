@@ -1,0 +1,111 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+import crypto
+
+fun BenchHex(h: String) -> List[U8] {
+	match crypto.HexToBytes(h) {
+		.Ok(b) => b
+		.Err(e) => panic ("bench hex: " + e)
+	}
+}
+
+fun BenchRsaPub() -> RsaPublicKey {
+	match ParsePublicPem(VEC_RSA2048_SPKI_PEM) {
+		.Ok(k) => k
+		.Err(e) => panic ("bench pub: " + e.ToString())
+	}
+}
+
+fun BenchEcPriv() -> EcPrivateKey {
+	let d = BenchHex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+	match EcPrivateKeyFromBytes(.P256, d.AsSlice()) {
+		.Ok(k) => k
+		.Err(e) => panic ("bench ec priv: " + e.ToString())
+	}
+}
+
+@Bench
+fun BenchRsa2048VerifyPkcs1v15(b: ^testing.Bench) {
+	let pubKey = BenchRsaPub()
+	let msg = "hello lin rsa".Bytes()
+	let sig = BenchHex(VEC_SIG256_HEX)
+	let sigSlice = sig.AsSlice()
+	let sink: List[I64] = [0]
+	b.Iter(() => {
+		let ok = VerifyPkcs1v15(pubKey, .Sha256, msg, sigSlice)
+		let v: I64 = if ok { 1 } else { 0 }
+		sink.Set(0, sink[0] + v)
+		b.Keep(v)
+	})
+	b.Keep(sink[0])
+	if sink[0] <= 0 {
+		panic "bench BenchRsa2048VerifyPkcs1v15 failed"
+	}
+}
+
+@Bench
+fun BenchRsa2048VerifyPss(b: ^testing.Bench) {
+	let pubKey = BenchRsaPub()
+	let msg = "hello lin rsa".Bytes()
+	let sig = BenchHex(VEC_PSS256_HEX)
+	let sigSlice = sig.AsSlice()
+	let sink: List[I64] = [0]
+	b.Iter(() => {
+		let ok = VerifyPss(pubKey, .Sha256, msg, sigSlice)
+		let v: I64 = if ok { 1 } else { 0 }
+		sink.Set(0, sink[0] + v)
+		b.Keep(v)
+	})
+	b.Keep(sink[0])
+	if sink[0] <= 0 {
+		panic "bench BenchRsa2048VerifyPss failed"
+	}
+}
+
+@Bench
+fun BenchEcdsaP256Sign(b: ^testing.Bench) {
+	let priv = BenchEcPriv()
+	let msgs: List[String] = ["sample", "test", "hello lin rsa", "rfc6979-bench"]
+	let idx: List[I64] = [0]
+	let sink: List[I64] = [0]
+	b.Iter(() => {
+		let pos = idx[0] % 4
+		idx.Set(0, idx[0] + 1)
+		match EcdsaSign(priv, msgs[pos].Bytes()) {
+			.Ok(sig) => {
+				let v = sig.Len()
+				sink.Set(0, sink[0] + v)
+				b.Keep(v)
+			}
+			.Err(e) => panic ("bench EcdsaSign: " + e.ToString())
+		}
+	})
+	b.Keep(sink[0])
+	if sink[0] <= 0 {
+		panic "bench BenchEcdsaP256Sign failed"
+	}
+}
+
+@Bench
+fun BenchEcdsaP256Verify(b: ^testing.Bench) {
+	let priv = BenchEcPriv()
+	let pubKey = priv.pubKey
+	let msg = "sample".Bytes()
+	let sig = match EcdsaSign(priv, msg) {
+		.Ok(s) => s
+		.Err(e) => panic ("bench sign setup: " + e.ToString())
+	}
+	let sigSlice = sig.AsSlice()
+	let sink: List[I64] = [0]
+	b.Iter(() => {
+		let ok = EcdsaVerify(pubKey, msg, sigSlice)
+		let v: I64 = if ok { 1 } else { 0 }
+		sink.Set(0, sink[0] + v)
+		b.Keep(v)
+	})
+	b.Keep(sink[0])
+	if sink[0] <= 0 {
+		panic "bench BenchEcdsaP256Verify failed"
+	}
+}

@@ -1,0 +1,126 @@
+//! RFC 8017 RSAES-OAEP encryption and decryption with uniform error handling.
+
+/// Deterministic RFC 8017 §7.1.1 RSAES-OAEP encryption using caller-supplied `seed` (length `HashLen(alg)`).
+pub fun EncryptOaepWithSeed(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], label: Slice[U8], seed: Slice[U8]) -> List[U8] ! RsaError {
+	if !pubKey.IsValid() {
+		return .Err(RsaError.New(.InvalidKey, "invalid RSA public key"))
+	}
+	let hLen = HashLen(alg)
+	if seed.Len() != hLen {
+		return .Err(RsaError.New(.InvalidPadding, "OAEP seed length must equal hash length"))
+	}
+	let k = pubKey.byteLen
+	if k < 2 * hLen + 2 {
+		return .Err(RsaError.New(.InvalidPadding, "RSA modulus too small for OAEP"))
+	}
+	let maxMsgLen = k - 2 * hLen - 2
+	if msg.Len() > maxMsgLen {
+		return .Err(RsaError.New(.LimitExceeded, "OAEP message exceeds maximum length " + maxMsgLen.ToString()))
+	}
+	let lHash = HashBytes(alg, label)
+	let dbLen = k - hLen - 1
+	let db = List[U8].WithCapacity(dbLen)
+	AppendBytes(db, lHash.AsSlice())
+	let psLen = maxMsgLen - msg.Len()
+	var p: I64 = 0
+	for p < psLen {
+		db.Push(0u8)
+		p += 1
+	}
+	db.Push(0x01u8)
+	AppendBytes(db, msg)
+	let dbMask = Mgf1(seed, dbLen, alg)
+	var i: I64 = 0
+	for i < dbLen {
+		db.Set(i, db[i] ^ dbMask[i])
+		i += 1
+	}
+	let seedMask = Mgf1(db.AsSlice(), hLen, alg)
+	let maskedSeed = List[U8].WithCapacity(hLen)
+	var j: I64 = 0
+	for j < hLen {
+		maskedSeed.Push(seed[j] ^ seedMask[j])
+		j += 1
+	}
+	// EM = 0x00 || maskedSeed || maskedDB
+	let em = List[U8].WithCapacity(k)
+	em.Push(0x00u8)
+	AppendBytes(em, maskedSeed.AsSlice())
+	AppendBytes(em, db.AsSlice())
+	let m = BigFromBeBytes(em.AsSlice())
+	let c = RsaPublicPow(pubKey, m.AsSlice())
+	BigToBeBytesFixed(c.AsSlice(), k)
+}
+
+/// Decrypts an RFC 8017 §7.1.2 RSAES-OAEP ciphertext with branchless padding verification
+/// and a single uniform `.InvalidPadding` error on any format failure (Manger defense).
+pub fun DecryptOaep(priv: RsaPrivateKey, alg: HashAlg, ciphertext: Slice[U8], label: Slice[U8]) -> List[U8] ! RsaError {
+	if !priv.pubKey.IsValid() {
+		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
+	}
+	let hLen = HashLen(alg)
+	let k = priv.pubKey.byteLen
+	if k < 2 * hLen + 2 {
+		return .Err(RsaError.New(.InvalidPadding, "RSA modulus too small for OAEP"))
+	}
+	if ciphertext.Len() != k {
+		return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+	}
+	let c = BigFromBeBytes(ciphertext)
+	if BigCmp(c.AsSlice(), priv.pubKey.n.AsSlice()) >= 0 {
+		return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+	}
+	let m = try RsaPrivatePow(priv, c.AsSlice())
+	let em = match BigToBeBytesFixed(m.AsSlice(), k) {
+		.Ok(b) => b
+		.Err(_) => return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+	}
+	let firstByteBad = em[0] != 0u8
+	let maskedSeed = em.AsSlice()[1..1 + hLen]
+	let maskedDb = em.AsSlice()[1 + hLen..k]
+	let dbLen = k - hLen - 1
+	let seedMask = Mgf1(maskedDb, hLen, alg)
+	let seed = List[U8].WithCapacity(hLen)
+	var si: I64 = 0
+	for si < hLen {
+		seed.Push(maskedSeed[si] ^ seedMask[si])
+		si += 1
+	}
+	let dbMask = Mgf1(seed.AsSlice(), dbLen, alg)
+	let db = List[U8].WithCapacity(dbLen)
+	var di: I64 = 0
+	for di < dbLen {
+		db.Push(maskedDb[di] ^ dbMask[di])
+		di += 1
+	}
+	let lHash = HashBytes(alg, label)
+	let lHashOk = ConstantTimeEqSlice(db.AsSlice()[0..hLen], lHash.AsSlice())
+	// Branchless scan over DB[hLen..dbLen] for 0x00* || 0x01 || msg.
+	var seenSep: I64 = 0
+	var sepIdx: I64 = 0
+	var invalidByte: I64 = 0
+	var i = hLen
+	for i < dbLen {
+		let b = db[i]
+		let isZero = if b == 0u8 { 1 } else { 0 }
+		let isOne = if b == 0x01u8 { 1 } else { 0 }
+		let lookingForSep = 1 - seenSep
+		let badHere = lookingForSep * (1 - isZero) * (1 - isOne)
+		invalidByte = invalidByte | badHere
+		let foundNow = lookingForSep * isOne
+		if foundNow == 1 {
+			sepIdx = i
+		}
+		seenSep = seenSep | foundNow
+		i += 1
+	}
+	let ok = !firstByteBad && lHashOk && seenSep == 1 && invalidByte == 0
+	ZeroizeBytes(seed)
+	if !ok {
+		ZeroizeBytes(db)
+		return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+	}
+	let msg = BytesFromSlice(db.AsSlice()[sepIdx + 1..dbLen])
+	ZeroizeBytes(db)
+	.Ok(msg)
+}

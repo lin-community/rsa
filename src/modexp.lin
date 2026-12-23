@@ -1,0 +1,317 @@
+//! `@NoGC` CIOS Montgomery modular multiplication and exponentiation engine.
+
+/// Precomputed Montgomery arithmetic context for an odd modulus `m`.
+pub struct MontCtx {
+	pub m: List[U32]
+	pub r2: List[U32]
+	pub one: List[U32]
+	pub n0Inv: U32
+	pub k: I64
+}
+
+/// Computes `n0Inv = (-m0)^-1 mod 2^32` for odd `m0` via 5 Newton iterations.
+@NoGC
+fun MontN0Inv(m0: U32) -> U32 {
+	var x = m0
+	var i: I64 = 0
+	for i < 5 {
+		x = x * (2u32 - m0 * x)
+		i += 1
+	}
+	0u32 - x
+}
+
+/// Allocates a zero-filled limb list of length `n`.
+fun ZeroLimbs(n: I64) -> List[U32] {
+	let out = List[U32].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		out.Push(0u32)
+		i += 1
+	}
+	out
+}
+
+/// Copies `src` into fixed-width `k`-limb list `dst` (zero-padding high limbs).
+@NoGC
+fun CopyFixed(dst: List[U32], src: Slice[U32], k: I64) {
+	let sn = src.Len()
+	var i: I64 = 0
+	for i < k {
+		dst.Set(i, if i < sn { src[i] } else { 0u32 })
+		i += 1
+	}
+}
+
+/// Builds a `MontCtx` for an odd modulus `m > 1`.
+fun MontCtxNew(m: Slice[U32]) -> MontCtx {
+	let k = BigTrimmedLen(m)
+	let mFixed = ZeroLimbs(k)
+	CopyFixed(mFixed, m, k)
+	let n0Inv = MontN0Inv(mFixed[0])
+	// Compute R mod m and R^2 mod m where R = 2^(32*k).
+	let oneWord = ZeroLimbs(k + 1)
+	oneWord.Set(k, 1u32)
+	let rMod = BigMod(oneWord.AsSlice(), mFixed.AsSlice())
+	let rFixed = ZeroLimbs(k)
+	CopyFixed(rFixed, rMod.AsSlice(), k)
+	let r2Raw = BigMul(rMod.AsSlice(), rMod.AsSlice())
+	let r2Mod = BigMod(r2Raw.AsSlice(), mFixed.AsSlice())
+	let r2Fixed = ZeroLimbs(k)
+	CopyFixed(r2Fixed, r2Mod.AsSlice(), k)
+	MontCtx{
+		m: mFixed
+		r2: r2Fixed
+		one: rFixed
+		n0Inv: n0Inv
+		k: k
+	}
+}
+
+/// Fixed-width comparison of two `k`-limb slices.
+@NoGC
+fun FixedCmp(a: Slice[U32], b: Slice[U32], k: I64) -> I64 {
+	var i = k - 1
+	for i >= 0 {
+		let av = a[i]
+		let bv = b[i]
+		if av < bv { return -1 }
+		if av > bv { return 1 }
+		i -= 1
+	}
+	0
+}
+
+/// Computes `dst = (a + b) mod m` over fixed-width `k`-limb operands (`a, b < m`).
+@NoGC
+fun FpAddInto(a: Slice[U32], b: Slice[U32], m: Slice[U32], k: I64, dst: List[U32]) {
+	var carry: U64 = 0u64
+	var i: I64 = 0
+	for i < k {
+		let s = a[i] as U64 + b[i] as U64 + carry
+		dst.Set(i, (s & 0xFFFFFFFFu64) as U32)
+		carry = s >> 32
+		i += 1
+	}
+	if carry != 0u64 || FixedCmp(dst.AsSlice(), m, k) >= 0 {
+		var borrow: U64 = 0u64
+		var j: I64 = 0
+		for j < k {
+			let av = dst[j] as U64
+			let sub = m[j] as U64 + borrow
+			if av >= sub {
+				dst.Set(j, (av - sub) as U32)
+				borrow = 0u64
+			} else {
+				dst.Set(j, (av + 0x100000000u64 - sub) as U32)
+				borrow = 1u64
+			}
+			j += 1
+		}
+	}
+}
+
+/// Computes `dst = (a - b) mod m` over fixed-width `k`-limb operands (`a, b < m`).
+@NoGC
+fun FpSubInto(a: Slice[U32], b: Slice[U32], m: Slice[U32], k: I64, dst: List[U32]) {
+	var borrow: U64 = 0u64
+	var i: I64 = 0
+	for i < k {
+		let av = a[i] as U64
+		let sub = b[i] as U64 + borrow
+		if av >= sub {
+			dst.Set(i, (av - sub) as U32)
+			borrow = 0u64
+		} else {
+			dst.Set(i, (av + 0x100000000u64 - sub) as U32)
+			borrow = 1u64
+		}
+		i += 1
+	}
+	if borrow != 0u64 {
+		var carry: U64 = 0u64
+		var j: I64 = 0
+		for j < k {
+			let s = dst[j] as U64 + m[j] as U64 + carry
+			dst.Set(j, (s & 0xFFFFFFFFu64) as U32)
+			carry = s >> 32
+			j += 1
+		}
+	}
+}
+
+/// CIOS Montgomery multiplication: `dst = a * b * R^-1 mod m`.
+/// Requires `a.Len() >= k`, `b.Len() >= k`, `m.Len() >= k`, `dst.Len() >= k`, `tmp.Len() >= k + 2`,
+/// and `a < m`, `b < m`. `dst` MAY alias `a` or `b`.
+@NoGC
+fun MontMulInto(a: Slice[U32], b: Slice[U32], m: Slice[U32], n0Inv: U32, k: I64, dst: List[U32], tmp: List[U32]) {
+	var z: I64 = 0
+	for z < k + 2 {
+		tmp.Set(z, 0u32)
+		z += 1
+	}
+	var i: I64 = 0
+	for i < k {
+		let ai = a[i] as U64
+		var carry: U64 = 0u64
+		var j: I64 = 0
+		for j < k {
+			let prod = tmp[j] as U64 + ai * b[j] as U64 + carry
+			tmp.Set(j, (prod & 0xFFFFFFFFu64) as U32)
+			carry = prod >> 32
+			j += 1
+		}
+		let sum = tmp[k] as U64 + carry
+		tmp.Set(k, (sum & 0xFFFFFFFFu64) as U32)
+		tmp.Set(k + 1, (tmp[k + 1] as U64 + (sum >> 32)) as U32)
+
+		let u = tmp[0] * n0Inv
+		let u64 = u as U64
+		let prod0 = tmp[0] as U64 + u64 * m[0] as U64
+		var carry2 = prod0 >> 32
+		var r: I64 = 1
+		for r < k {
+			let prod = tmp[r] as U64 + u64 * m[r] as U64 + carry2
+			tmp.Set(r - 1, (prod & 0xFFFFFFFFu64) as U32)
+			carry2 = prod >> 32
+			r += 1
+		}
+		let sum2 = tmp[k] as U64 + carry2
+		tmp.Set(k - 1, (sum2 & 0xFFFFFFFFu64) as U32)
+		tmp.Set(k, (tmp[k + 1] as U64 + (sum2 >> 32)) as U32)
+		tmp.Set(k + 1, 0u32)
+		i += 1
+	}
+	let needSub = tmp[k] != 0u32 || FixedCmp(tmp.AsSlice(), m, k) >= 0
+	if needSub {
+		var borrow: U64 = 0u64
+		var s: I64 = 0
+		for s < k {
+			let tv = tmp[s] as U64
+			let sub = m[s] as U64 + borrow
+			if tv >= sub {
+				dst.Set(s, (tv - sub) as U32)
+				borrow = 0u64
+			} else {
+				dst.Set(s, (tv + 0x100000000u64 - sub) as U32)
+				borrow = 1u64
+			}
+			s += 1
+		}
+	} else {
+		var c: I64 = 0
+		for c < k {
+			dst.Set(c, tmp[c])
+			c += 1
+		}
+	}
+}
+
+/// Converts a reduced operand `a < m` into Montgomery domain using `r2`.
+@NoGC
+fun MontToInto(a: Slice[U32], m: Slice[U32], r2: Slice[U32], n0Inv: U32, k: I64, dst: List[U32], tmp: List[U32]) {
+	MontMulInto(a, r2, m, n0Inv, k, dst, tmp)
+}
+
+/// Converts a Montgomery-domain operand out of Montgomery domain (`* 1 * R^-1 mod m`).
+@NoGC
+fun MontFromInto(a: Slice[U32], m: Slice[U32], n0Inv: U32, k: I64, dst: List[U32], oneBuf: Slice[U32], tmp: List[U32]) {
+	MontMulInto(a, oneBuf, m, n0Inv, k, dst, tmp)
+}
+
+/// Computes `base^exp mod ctx.m` using left-to-right binary exponentiation
+/// (fast for small-weight public exponents like `65537`: only 17 Montgomery muls).
+/// Assumes `base < ctx.m`.
+fun MontModPowBinary(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], n0Inv: U32, k: I64) -> List[U32] {
+	let expBits = BigBitLen(exp)
+	if expBits == 0 { return BigFromU64(1u64) }
+	let tmp = ZeroLimbs(k + 2)
+	let bIn = ZeroLimbs(k)
+	CopyFixed(bIn, base, k)
+	let bMont = ZeroLimbs(k)
+	MontMulInto(bIn.AsSlice(), r2, m, n0Inv, k, bMont, tmp)
+	let acc = ZeroLimbs(k)
+	CopyFixed(acc, one, k)
+	var i = expBits - 1
+	for i >= 0 {
+		MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+		if BigBitAt(exp, i) {
+			MontMulInto(acc.AsSlice(), bMont.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		i -= 1
+	}
+	let onePlain = ZeroLimbs(k)
+	onePlain.Set(0, 1u32)
+	let out = ZeroLimbs(k)
+	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	BigTrim(out)
+	out
+}
+
+/// Computes `base^exp mod m` using a 4-bit fixed window (16 precomputed entries)
+/// for fast private-key CRT and Fermat field/scalar inversions.
+fun MontModPowWindow(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], n0Inv: U32, k: I64) -> List[U32] {
+	let expBits = BigBitLen(exp)
+	if expBits == 0 { return BigFromU64(1u64) }
+	if expBits <= 32 { return MontModPowBinary(base, exp, m, r2, one, n0Inv, k) }
+	let tmp = ZeroLimbs(k + 2)
+	let bIn = ZeroLimbs(k)
+	CopyFixed(bIn, base, k)
+	let bMont = ZeroLimbs(k)
+	MontMulInto(bIn.AsSlice(), r2, m, n0Inv, k, bMont, tmp)
+
+	// Precompute table[i] = bMont^i for i in 0..15 in a flat k*16 array.
+	let table = List[List[U32]].WithCapacity(16)
+	let t0 = ZeroLimbs(k)
+	CopyFixed(t0, one, k)
+	table.Push(t0)
+	let t1 = ZeroLimbs(k)
+	CopyFixed(t1, bMont.AsSlice(), k)
+	table.Push(t1)
+	var ti: I64 = 2
+	for ti < 16 {
+		let prev = table[ti - 1]
+		let cur = ZeroLimbs(k)
+		MontMulInto(prev.AsSlice(), bMont.AsSlice(), m, n0Inv, k, cur, tmp)
+		table.Push(cur)
+		ti += 1
+	}
+
+	let acc = ZeroLimbs(k)
+	CopyFixed(acc, one, k)
+	let numWindows = (expBits + 3) / 4
+	var wi = numWindows - 1
+	for wi >= 0 {
+		let bitOff = wi * 4
+		var nib: I64 = 0
+		if BigBitAt(exp, bitOff) {
+			nib = nib | 1
+		}
+		if BigBitAt(exp, bitOff + 1) {
+			nib = nib | 2
+		}
+		if BigBitAt(exp, bitOff + 2) {
+			nib = nib | 4
+		}
+		if BigBitAt(exp, bitOff + 3) {
+			nib = nib | 8
+		}
+		if wi < numWindows - 1 {
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		if nib != 0 {
+			let entry = table[nib]
+			MontMulInto(acc.AsSlice(), entry.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		wi -= 1
+	}
+	let onePlain = ZeroLimbs(k)
+	onePlain.Set(0, 1u32)
+	let out = ZeroLimbs(k)
+	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	BigTrim(out)
+	out
+}

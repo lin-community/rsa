@@ -1,0 +1,12 @@
+[package]
+name = "rsa"
+version = "0.1.0"
+lin = ">=0.20.2"
+entry = "src"
+description = "Pure-Lin RSA-2048/3072/4096 (PKCS#1 v1.5, PSS, OAEP) and deterministic RFC 6979 ECDSA (P-256, P-384, secp256k1)."
+description_zh = "纯 Lin RSA-2048/3072/4096（PKCS#1 v1.5、PSS、OAEP）与确定性 RFC 6979 ECDSA（P-256、P-384、secp256k1）。"
+license = "Apache-2.0"
+
+[dependencies]
+"lin-community/asn1" = ">=0.1.0"
+"lin-community/crypto" = ">=0.1.8"

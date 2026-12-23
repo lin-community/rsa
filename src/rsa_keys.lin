@@ -1,0 +1,401 @@
+//! RSA public/private key structures, SPKI/PKCS#1/PKCS#8 PEM parsing, and strict validation.
+
+import asn1
+
+/// Validated RSA public key (2048..=4096 bits, odd modulus, odd exponent >= 3).
+pub struct RsaPublicKey {
+	pub bitLen: I64
+	pub byteLen: I64
+	n: List[U32]
+	e: List[U32]
+	mont: MontCtx
+}
+
+def RsaPublicKey {
+	/// Returns the modulus bit length (2048..=4096).
+	pub fun BitLen(self) -> I64 {
+		self.bitLen
+	}
+
+	/// Returns the modulus byte length (`ceil(bitLen / 8)`).
+	pub fun ByteLen(self) -> I64 {
+		self.byteLen
+	}
+
+	/// Returns the big-endian modulus bytes (exact length `byteLen`).
+	pub fun ModulusBytes(self) -> List[U8] {
+		match BigToBeBytesFixed(self.n.AsSlice(), self.byteLen) {
+			.Ok(b) => b
+			.Err(_) => []
+		}
+	}
+
+	/// Returns the minimal big-endian public exponent bytes.
+	pub fun ExponentBytes(self) -> List[U8] {
+		BigToBeBytesMinimal(self.e.AsSlice())
+	}
+
+	/// Returns true when the key passes all structural security invariants.
+	pub fun IsValid(self) -> Bool {
+		let bits = BigBitLen(self.n.AsSlice())
+		if bits < RSA_MIN_BITS || bits > RSA_MAX_BITS { return false }
+		if bits != self.bitLen || (bits + 7) / 8 != self.byteLen { return false }
+		if BigIsEven(self.n.AsSlice()) { return false }
+		let three = BigFromU64(3u64)
+		if BigIsEven(self.e.AsSlice()) || BigCmp(self.e.AsSlice(), three.AsSlice()) < 0 {
+			return false
+		}
+		if BigCmp(self.e.AsSlice(), self.n.AsSlice()) >= 0 { return false }
+		if self.mont.k != BigTrimmedLen(self.n.AsSlice()) { return false }
+		true
+	}
+}
+
+/// Validated RSA private key with optional precomputed CRT parameters.
+pub struct RsaPrivateKey {
+	pub pubKey: RsaPublicKey
+	d: List[U32]
+	hasCrt: Bool
+	p: List[U32]
+	q: List[U32]
+	dp: List[U32]
+	dq: List[U32]
+	qinv: List[U32]
+	montP: MontCtx
+	montQ: MontCtx
+}
+
+def RsaPrivateKey {
+	/// Returns the corresponding public key.
+	pub fun PublicKey(self) -> RsaPublicKey {
+		self.pubKey
+	}
+
+	/// Returns the modulus bit length.
+	pub fun BitLen(self) -> I64 {
+		self.pubKey.bitLen
+	}
+
+	/// Returns the modulus byte length.
+	pub fun ByteLen(self) -> I64 {
+		self.pubKey.byteLen
+	}
+}
+
+/// Decodes a non-negative DER `INTEGER` node into canonical Base-2^32 limbs.
+fun DecodePositiveInt(doc: asn1.DerDoc, nodeId: asn1.NodeId, label: String) -> List[U32] ! RsaError {
+	let raw = match doc.DecodeIntegerBytes(nodeId) {
+		.Ok(b) => b
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid " + label + " integer: " + e.ToString()))
+	}
+	if raw.Len() == 0 {
+		return .Err(RsaError.New(.InvalidKey, "empty " + label + " integer"))
+	}
+	if raw[0] & 0x80u8 != 0u8 {
+		return .Err(RsaError.New(.InvalidKey, "negative " + label + " integer forbidden"))
+	}
+	.Ok(BigFromBeBytes(raw.AsSlice()))
+}
+
+/// Validates RSA modulus and exponent and constructs a `RsaPublicKey` with precomputed Montgomery context.
+fun BuildPublicKey(n: List[U32], e: List[U32]) -> RsaPublicKey ! RsaError {
+	BigTrim(n)
+	BigTrim(e)
+	let bitLen = BigBitLen(n.AsSlice())
+	if bitLen < RSA_MIN_BITS {
+		return .Err(RsaError.New(.InvalidKey, "RSA modulus too small (< 2048 bits): " + bitLen.ToString()))
+	}
+	if bitLen > RSA_MAX_BITS {
+		return .Err(RsaError.New(.LimitExceeded, "RSA modulus exceeds 4096 bits: " + bitLen.ToString()))
+	}
+	if BigIsEven(n.AsSlice()) {
+		return .Err(RsaError.New(.InvalidKey, "RSA modulus must be odd"))
+	}
+	let three = BigFromU64(3u64)
+	if BigCmp(e.AsSlice(), three.AsSlice()) < 0 {
+		return .Err(RsaError.New(.InvalidKey, "RSA public exponent must be >= 3"))
+	}
+	if BigIsEven(e.AsSlice()) {
+		return .Err(RsaError.New(.InvalidKey, "RSA public exponent must be odd"))
+	}
+	if BigCmp(e.AsSlice(), n.AsSlice()) >= 0 {
+		return .Err(RsaError.New(.InvalidKey, "RSA public exponent must be less than modulus"))
+	}
+	let byteLen = (bitLen + 7) / 8
+	let mont = MontCtxNew(n.AsSlice())
+	.Ok(RsaPublicKey{
+		bitLen: bitLen
+		byteLen: byteLen
+		n: n
+		e: e
+		mont: mont
+	})
+}
+
+/// Parses an RFC 8017 PKCS#1 `RSAPublicKey ::= SEQUENCE { n, e }` DER structure.
+fun ParsePkcs1PublicDer(der: Slice[U8]) -> RsaPublicKey ! RsaError {
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 8; maxNodes: 32 }
+	let doc = match asn1.ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#1 public DER: " + e.ToString()))
+	}
+	let root = doc.Root()
+	if !doc.IsSequence(root) {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#1 public key must be a SEQUENCE"))
+	}
+	let kids = doc.Children(root)
+	if kids.Len() != 2 {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#1 public key must have 2 elements (n, e)"))
+	}
+	let n = try DecodePositiveInt(doc, kids[0], "modulus")
+	let e = try DecodePositiveInt(doc, kids[1], "exponent")
+	BuildPublicKey(n, e)
+}
+
+/// Parses an RFC 5280 `AlgorithmIdentifier` and verifies it is `rsaEncryption` with `NULL` parameter.
+fun VerifyRsaAlgorithmId(doc: asn1.DerDoc, algId: asn1.NodeId) -> Unit ! RsaError {
+	if !doc.IsSequence(algId) {
+		return .Err(RsaError.New(.InvalidKey, "AlgorithmIdentifier must be a SEQUENCE"))
+	}
+	let algKids = doc.Children(algId)
+	if algKids.Len() != 2 {
+		return .Err(RsaError.New(.InvalidKey, "RSA AlgorithmIdentifier must contain OID and NULL"))
+	}
+	let oid = match doc.DecodeOid(algKids[0]) {
+		.Ok(o) => o
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid algorithm OID: " + e.ToString()))
+	}
+	if oid != asn1.OID_RSA_ENCRYPTION {
+		return .Err(RsaError.New(.UnsupportedAlgorithm, "unsupported key algorithm OID: " + oid))
+	}
+	match doc.DecodeNull(algKids[1]) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => .Err(RsaError.New(.InvalidKey, "RSA AlgorithmIdentifier parameters must be NULL: " + e.ToString()))
+	}
+}
+
+/// Parses an RFC 5280 SPKI `SubjectPublicKeyInfo` DER structure for RSA.
+fun ParseSpkiPublicDer(der: Slice[U8]) -> RsaPublicKey ! RsaError {
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 12; maxNodes: 64 }
+	let doc = match asn1.ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid SPKI DER: " + e.ToString()))
+	}
+	let root = doc.Root()
+	if !doc.IsSequence(root) {
+		return .Err(RsaError.New(.InvalidKey, "SPKI must be a SEQUENCE"))
+	}
+	let kids = doc.Children(root)
+	if kids.Len() != 2 {
+		return .Err(RsaError.New(.InvalidKey, "SPKI must have 2 elements (algorithm, subjectPublicKey)"))
+	}
+	try VerifyRsaAlgorithmId(doc, kids[0])
+	let bs = match doc.DecodeBitString(kids[1]) {
+		.Ok(v) => v
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid SPKI BIT STRING: " + e.ToString()))
+	}
+	if bs.unusedBits != 0u8 {
+		return .Err(RsaError.New(.InvalidKey, "SPKI BIT STRING unused bits must be 0"))
+	}
+	ParsePkcs1PublicDer(bs.data.AsSlice())
+}
+
+/// Parses an RFC 8017 PKCS#1 `RSAPrivateKey` DER structure and validates key + CRT invariants.
+fun ParsePkcs1PrivateDer(der: Slice[U8]) -> RsaPrivateKey ! RsaError {
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 8; maxNodes: 64 }
+	let doc = match asn1.ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#1 private DER: " + e.ToString()))
+	}
+	let root = doc.Root()
+	if !doc.IsSequence(root) {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#1 private key must be a SEQUENCE"))
+	}
+	let kids = doc.Children(root)
+	if kids.Len() < 9 {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#1 private key must have at least 9 elements"))
+	}
+	let version = match doc.DecodeI64(kids[0]) {
+		.Ok(v) => v
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#1 version: " + e.ToString()))
+	}
+	if version != 0 {
+		return .Err(RsaError.New(.UnsupportedAlgorithm, "unsupported multi-prime RSA private key version: " + version.ToString()))
+	}
+	let n = try DecodePositiveInt(doc, kids[1], "modulus")
+	let e = try DecodePositiveInt(doc, kids[2], "public exponent")
+	let d = try DecodePositiveInt(doc, kids[3], "private exponent")
+	let pubKey = try BuildPublicKey(n, e)
+	let two = BigFromU64(2u64)
+	if BigCmp(d.AsSlice(), two.AsSlice()) < 0 || BigCmp(d.AsSlice(), pubKey.n.AsSlice()) >= 0 {
+		return .Err(RsaError.New(.InvalidKey, "RSA private exponent d out of range"))
+	}
+	let p = try DecodePositiveInt(doc, kids[4], "prime p")
+	let q = try DecodePositiveInt(doc, kids[5], "prime q")
+	let dp = try DecodePositiveInt(doc, kids[6], "CRT dp")
+	let dq = try DecodePositiveInt(doc, kids[7], "CRT dq")
+	let qinv = try DecodePositiveInt(doc, kids[8], "CRT qinv")
+	let emptyMont = MontCtx{
+		m: []
+		r2: []
+		one: []
+		n0Inv: 0u32
+		k: 0
+	}
+	var hasCrt = false
+	var montP = emptyMont
+	var montQ = emptyMont
+	let three = BigFromU64(3u64)
+	let pNonZero = !BigIsZero(p.AsSlice())
+	let qNonZero = !BigIsZero(q.AsSlice())
+	if pNonZero != qNonZero {
+		return .Err(RsaError.New(.InvalidKey, "RSA CRT parameters must provide both p and q or neither"))
+	}
+	if pNonZero && qNonZero {
+		if BigCmp(p.AsSlice(), three.AsSlice()) < 0 || BigCmp(q.AsSlice(), three.AsSlice()) < 0 {
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT primes p and q must be >= 3"))
+		}
+		if BigIsEven(p.AsSlice()) || BigIsEven(q.AsSlice()) {
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT primes p and q must be odd"))
+		}
+		let pq = BigMul(p.AsSlice(), q.AsSlice())
+		if BigCmp(pq.AsSlice(), pubKey.n.AsSlice()) != 0 {
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: p * q != n"))
+		}
+		let pMinus1 = BigSubU32(p.AsSlice(), 1u32)
+		let qMinus1 = BigSubU32(q.AsSlice(), 1u32)
+		let expectedDp = BigMod(d.AsSlice(), pMinus1.AsSlice())
+		let expectedDq = BigMod(d.AsSlice(), qMinus1.AsSlice())
+		if BigCmp(dp.AsSlice(), expectedDp.AsSlice()) != 0 || BigCmp(dq.AsSlice(), expectedDq.AsSlice()) != 0 {
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: invalid dp/dq"))
+		}
+		let qQinv = BigMul(q.AsSlice(), qinv.AsSlice())
+		let qQinvModP = BigMod(qQinv.AsSlice(), p.AsSlice())
+		if !BigIsOne(qQinvModP.AsSlice()) {
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: (q * qinv) mod p != 1"))
+		}
+		montP = MontCtxNew(p.AsSlice())
+		montQ = MontCtxNew(q.AsSlice())
+		hasCrt = true
+	}
+	.Ok(RsaPrivateKey{
+		pubKey: pubKey
+		d: d
+		hasCrt: hasCrt
+		p: p
+		q: q
+		dp: dp
+		dq: dq
+		qinv: qinv
+		montP: montP
+		montQ: montQ
+	})
+}
+
+/// Parses an RFC 5208 PKCS#8 `PrivateKeyInfo` DER structure for RSA.
+fun ParsePkcs8PrivateDer(der: Slice[U8]) -> RsaPrivateKey ! RsaError {
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 12; maxNodes: 64 }
+	let doc = match asn1.ParseDerWithLimits(der, limits) {
+		.Ok(d) => d
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#8 DER: " + e.ToString()))
+	}
+	let root = doc.Root()
+	if !doc.IsSequence(root) {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#8 PrivateKeyInfo must be a SEQUENCE"))
+	}
+	let kids = doc.Children(root)
+	if kids.Len() < 3 {
+		return .Err(RsaError.New(.InvalidKey, "PKCS#8 PrivateKeyInfo must have at least 3 elements"))
+	}
+	let version = match doc.DecodeI64(kids[0]) {
+		.Ok(v) => v
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#8 version: " + e.ToString()))
+	}
+	if version != 0 {
+		return .Err(RsaError.New(.UnsupportedAlgorithm, "unsupported PKCS#8 version: " + version.ToString()))
+	}
+	try VerifyRsaAlgorithmId(doc, kids[1])
+	let inner = match doc.DecodeOctetString(kids[2]) {
+		.Ok(b) => b
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#8 privateKey OCTET STRING: " + e.ToString()))
+	}
+	ParsePkcs1PrivateDer(inner.AsSlice())
+}
+
+/// Parses an RSA public key from PEM armor (`PUBLIC KEY` SPKI or `RSA PUBLIC KEY` PKCS#1).
+/// Rejects keys smaller than 2048 bits, larger than 4096 bits, or with even / `< 3` public exponents.
+pub fun ParsePublicPem(pem: String) -> RsaPublicKey ! RsaError {
+	if pem.Len() > MAX_KEY_BYTES {
+		return .Err(RsaError.New(.LimitExceeded, "public key PEM exceeds max size"))
+	}
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 12; maxNodes: 64 }
+	let block = match asn1.DecodePemWithLimits(pem, "", limits) {
+		.Ok(b) => b
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid public key PEM: " + e.ToString()))
+	}
+	if block.label == "PUBLIC KEY" {
+		return ParseSpkiPublicDer(block.data.AsSlice())
+	}
+	if block.label == "RSA PUBLIC KEY" {
+		return ParsePkcs1PublicDer(block.data.AsSlice())
+	}
+	.Err(RsaError.New(.UnsupportedAlgorithm, "unsupported public key PEM label: " + block.label))
+}
+
+/// Parses an RSA private key from PEM armor (`PRIVATE KEY` PKCS#8 or `RSA PRIVATE KEY` PKCS#1).
+/// Rejects keys smaller than 2048 bits, larger than 4096 bits, even / `< 3` exponents, and invalid CRT fields.
+pub fun ParsePrivatePem(pem: String) -> RsaPrivateKey ! RsaError {
+	if pem.Len() > MAX_KEY_BYTES {
+		return .Err(RsaError.New(.LimitExceeded, "private key PEM exceeds max size"))
+	}
+	let limits = asn1.Asn1Limits{ maxBytes: MAX_KEY_BYTES; maxDepth: 12; maxNodes: 64 }
+	let block = match asn1.DecodePemWithLimits(pem, "", limits) {
+		.Ok(b) => b
+		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid private key PEM: " + e.ToString()))
+	}
+	if block.label == "PRIVATE KEY" {
+		return ParsePkcs8PrivateDer(block.data.AsSlice())
+	}
+	if block.label == "RSA PRIVATE KEY" {
+		return ParsePkcs1PrivateDer(block.data.AsSlice())
+	}
+	.Err(RsaError.New(.UnsupportedAlgorithm, "unsupported private key PEM label: " + block.label))
+}
+
+/// Raw RSA public operation `RSAVP1` / `RSAEP`: `m^e mod n`.
+fun RsaPublicPow(pubKey: RsaPublicKey, m: Slice[U32]) -> List[U32] {
+	MontModPowBinary(m, pubKey.e.AsSlice(), pubKey.mont.m.AsSlice(), pubKey.mont.r2.AsSlice(), pubKey.mont.one.AsSlice(), pubKey.mont.n0Inv, pubKey.mont.k)
+}
+
+/// Raw RSA private operation `RSASP1` / `RSADP`: `c^d mod n` (CRT accelerated with fault verification).
+fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
+	let nSlice = priv.pubKey.n.AsSlice()
+	let s = if priv.hasCrt {
+		let cp = BigMod(c, priv.p.AsSlice())
+		let cq = BigMod(c, priv.q.AsSlice())
+		let m1 = MontModPowWindow(cp.AsSlice(), priv.dp.AsSlice(), priv.montP.m.AsSlice(), priv.montP.r2.AsSlice(), priv.montP.one.AsSlice(), priv.montP.n0Inv, priv.montP.k)
+		let m2 = MontModPowWindow(cq.AsSlice(), priv.dq.AsSlice(), priv.montQ.m.AsSlice(), priv.montQ.r2.AsSlice(), priv.montQ.one.AsSlice(), priv.montQ.n0Inv, priv.montQ.k)
+		let m2ModP = BigMod(m2.AsSlice(), priv.p.AsSlice())
+		let diff = if BigCmp(m1.AsSlice(), m2ModP.AsSlice()) >= 0 {
+			BigSub(m1.AsSlice(), m2ModP.AsSlice())
+		} else {
+			let sum = BigAdd(m1.AsSlice(), priv.p.AsSlice())
+			BigSub(sum.AsSlice(), m2ModP.AsSlice())
+		}
+		let hRaw = BigMul(priv.qinv.AsSlice(), diff.AsSlice())
+		let h = BigMod(hRaw.AsSlice(), priv.p.AsSlice())
+		let hq = BigMul(h.AsSlice(), priv.q.AsSlice())
+		BigAdd(m2.AsSlice(), hq.AsSlice())
+	} else {
+		MontModPowWindow(c, priv.d.AsSlice(), priv.pubKey.mont.m.AsSlice(), priv.pubKey.mont.r2.AsSlice(), priv.pubKey.mont.one.AsSlice(), priv.pubKey.mont.n0Inv, priv.pubKey.mont.k)
+	}
+	// Bellcore fault-attack verification: confirm s^e == c mod n.
+	let check = RsaPublicPow(priv.pubKey, s.AsSlice())
+	if BigCmp(check.AsSlice(), c) != 0 {
+		return .Err(RsaError.New(.Crypto, "RSA private operation consistency check failed"))
+	}
+	if BigCmp(s.AsSlice(), nSlice) >= 0 {
+		return .Err(RsaError.New(.Crypto, "RSA private operation output out of range"))
+	}
+	.Ok(s)
+}

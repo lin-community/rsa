@@ -1,0 +1,288 @@
+//! ECDSA key conversion, RFC 6979 deterministic nonce generation, signing, and strict DER verification.
+
+import asn1
+
+/// Validated ECDSA public key on P-256, P-384, or secp256k1.
+pub struct EcPublicKey {
+	pub curve: EcCurve
+	x: List[U32]
+	y: List[U32]
+}
+
+def EcPublicKey {
+	/// Returns the fixed-width big-endian X coordinate bytes.
+	pub fun XBytes(self) -> List[U8] {
+		let cp = GetEcParams(self.curve)
+		match BigToBeBytesFixed(self.x.AsSlice(), cp.byteLen) {
+			.Ok(b) => b
+			.Err(_) => []
+		}
+	}
+
+	/// Returns the fixed-width big-endian Y coordinate bytes.
+	pub fun YBytes(self) -> List[U8] {
+		let cp = GetEcParams(self.curve)
+		match BigToBeBytesFixed(self.y.AsSlice(), cp.byteLen) {
+			.Ok(b) => b
+			.Err(_) => []
+		}
+	}
+
+	/// Returns the uncompressed SEC1 point encoding `0x04 || X || Y`.
+	pub fun UncompressedBytes(self) -> List[U8] {
+		let xb = self.XBytes()
+		let yb = self.YBytes()
+		let out = List[U8].WithCapacity(1 + xb.Len() + yb.Len())
+		out.Push(0x04u8)
+		AppendBytes(out, xb.AsSlice())
+		AppendBytes(out, yb.AsSlice())
+		out
+	}
+}
+
+/// Validated ECDSA private key on P-256, P-384, or secp256k1.
+pub struct EcPrivateKey {
+	pub curve: EcCurve
+	pub pubKey: EcPublicKey
+	d: List[U32]
+}
+
+def EcPrivateKey {
+	/// Returns the corresponding public key.
+	pub fun PublicKey(self) -> EcPublicKey {
+		self.pubKey
+	}
+
+	/// Returns the fixed-width big-endian private scalar bytes.
+	pub fun ScalarBytes(self) -> List[U8] {
+		let cp = GetEcParams(self.curve)
+		match BigToBeBytesFixed(self.d.AsSlice(), cp.byteLen) {
+			.Ok(b) => b
+			.Err(_) => []
+		}
+	}
+}
+
+/// Constructs and validates an `EcPublicKey` from big-endian affine coordinates `(x, y)`.
+pub fun EcPublicKeyFromCoords(curve: EcCurve, xBytes: Slice[U8], yBytes: Slice[U8]) -> EcPublicKey ! RsaError {
+	let cp = GetEcParams(curve)
+	if xBytes.Len() == 0 || xBytes.Len() > cp.byteLen || yBytes.Len() == 0 || yBytes.Len() > cp.byteLen {
+		return .Err(RsaError.New(.InvalidKey, "EC coordinate length out of range"))
+	}
+	let x = BigFromBeBytes(xBytes)
+	let y = BigFromBeBytes(yBytes)
+	if !IsValidCurvePoint(x.AsSlice(), y.AsSlice(), cp) {
+		return .Err(RsaError.New(.InvalidKey, "EC public key point is not on curve " + curve.ToString()))
+	}
+	.Ok(EcPublicKey{ curve: curve; x: x; y: y })
+}
+
+/// Constructs an `EcPrivateKey` from a big-endian private scalar `d` (`1 <= d < n`).
+pub fun EcPrivateKeyFromBytes(curve: EcCurve, dBytes: Slice[U8]) -> EcPrivateKey ! RsaError {
+	let cp = GetEcParams(curve)
+	if dBytes.Len() == 0 || dBytes.Len() > cp.byteLen {
+		return .Err(RsaError.New(.InvalidKey, "EC private scalar length out of range"))
+	}
+	let d = BigFromBeBytes(dBytes)
+	if BigIsZero(d.AsSlice()) || BigCmp(d.AsSlice(), cp.n) >= 0 {
+		return .Err(RsaError.New(.InvalidKey, "EC private scalar must satisfy 1 <= d < n"))
+	}
+	let gJac = JacFromAffinePlain(cp.gx, cp.gy, cp)
+	let qJac = JacScalarMul(d.AsSlice(), gJac, cp)
+	if qJac.inf {
+		return .Err(RsaError.New(.InvalidKey, "derived EC public key is point at infinity"))
+	}
+	let aff = JacToAffinePlain(qJac, cp)
+	.Ok(EcPrivateKey{
+		curve: curve
+		pubKey: EcPublicKey{ curve: curve; x: aff.a; y: aff.b }
+		d: d
+	})
+}
+
+/// RFC 6979 §2.3.2 `bits2int` + reduction modulo `n` (for P-256/P-384/secp256k1 where `qlen == 8 * hlen`).
+fun HashToScalarModN(hash: Slice[U8], cp: EcParams) -> List[U32] {
+	let raw = if hash.Len() > cp.byteLen { BigFromBeBytes(hash[0..cp.byteLen]) } else { BigFromBeBytes(hash) }
+	if BigCmp(raw.AsSlice(), cp.n) >= 0 { return BigSub(raw.AsSlice(), cp.n) }
+	raw
+}
+
+/// Encodes `(r, s)` as strict canonical DER `SEQUENCE { INTEGER r, INTEGER s }`.
+fun EncodeEcdsaDer(r: Slice[U32], s: Slice[U32]) -> List[U8] {
+	let rBytes = BigToBeBytesMinimal(r)
+	let sBytes = BigToBeBytesMinimal(s)
+	let rTlv = asn1.EncodeUnsignedIntegerBytes(rBytes.AsSlice())
+	let sTlv = asn1.EncodeUnsignedIntegerBytes(sBytes.AsSlice())
+	let body = List[U8].WithCapacity(rTlv.Len() + sTlv.Len())
+	AppendBytes(body, rTlv.AsSlice())
+	AppendBytes(body, sTlv.AsSlice())
+	asn1.EncodeSequence(body.AsSlice())
+}
+
+/// Strictly parses a canonical DER ECDSA signature `SEQUENCE { INTEGER r, INTEGER s }`.
+/// Rejects trailing bytes, non-minimal lengths, redundant leading zeros, and negative integers.
+fun ParseEcdsaDer(derSig: Slice[U8], cp: EcParams) -> ?LimbPair {
+	let limits = asn1.Asn1Limits{ maxBytes: 256; maxDepth: 4; maxNodes: 8 }
+	let doc = match asn1.ParseDerWithLimits(derSig, limits) {
+		.Ok(d) => d
+		.Err(_) => return .None
+	}
+	let root = doc.Root()
+	if !doc.IsSequence(root) { return .None }
+	let kids = doc.Children(root)
+	if kids.Len() != 2 { return .None }
+	let rRaw = match doc.DecodeIntegerBytes(kids[0]) {
+		.Ok(b) => b
+		.Err(_) => return .None
+	}
+	let sRaw = match doc.DecodeIntegerBytes(kids[1]) {
+		.Ok(b) => b
+		.Err(_) => return .None
+	}
+	if rRaw.Len() == 0 || sRaw.Len() == 0 { return .None }
+	// Reject negative DER integers.
+	if rRaw[0] & 0x80u8 != 0u8 || sRaw[0] & 0x80u8 != 0u8 { return .None }
+	// Reject integers obviously wider than curve byte length (allowing 1 sign-pad 0x00 byte).
+	if rRaw.Len() > cp.byteLen + 1 || sRaw.Len() > cp.byteLen + 1 { return .None }
+	let r = BigFromBeBytes(rRaw.AsSlice())
+	let s = BigFromBeBytes(sRaw.AsSlice())
+	if BigIsZero(r.AsSlice()) || BigCmp(r.AsSlice(), cp.n) >= 0 { return .None }
+	if BigIsZero(s.AsSlice()) || BigCmp(s.AsSlice(), cp.n) >= 0 { return .None }
+	.Some(LimbPair{ a: r; b: s })
+}
+
+/// Computes `(a * b) mod n` using Montgomery multiplication over curve order `n`.
+fun ScalarMulModN(a: Slice[U32], b: Slice[U32], cp: EcParams) -> List[U32] {
+	let k = cp.k
+	let tmp = ZeroLimbs(k + 2)
+	let ai = ZeroLimbs(k)
+	let bi = ZeroLimbs(k)
+	CopyFixed(ai, a, k)
+	CopyFixed(bi, b, k)
+	let am = ZeroLimbs(k)
+	let out = ZeroLimbs(k)
+	MontMulInto(ai.AsSlice(), cp.r2N, cp.n, cp.n0N, k, am, tmp)
+	MontMulInto(am.AsSlice(), bi.AsSlice(), cp.n, cp.n0N, k, out, tmp)
+	BigTrim(out)
+	out
+}
+
+/// Signs `msg` using ECDSA with a deterministic **RFC 6979** nonce and returns strict DER bytes.
+/// Immune to CSPRNG failure or nonce reuse attacks.
+pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
+	let cp = GetEcParams(priv.curve)
+	if BigIsZero(priv.d.AsSlice()) || BigCmp(priv.d.AsSlice(), cp.n) >= 0 {
+		return .Err(RsaError.New(.InvalidKey, "EC private scalar out of range"))
+	}
+	let hLen = HashLen(cp.hashAlg)
+	let h1 = HashBytes(cp.hashAlg, msg)
+	let z = HashToScalarModN(h1.AsSlice(), cp)
+	let xOct = try BigToBeBytesFixed(priv.d.AsSlice(), cp.byteLen)
+	let hOct = try BigToBeBytesFixed(z.AsSlice(), cp.byteLen)
+
+	// RFC 6979 §3.2 steps b..g
+	let vInit = List[U8].WithCapacity(hLen)
+	let kInit = List[U8].WithCapacity(hLen)
+	var i: I64 = 0
+	for i < hLen {
+		vInit.Push(0x01u8)
+		kInit.Push(0x00u8)
+		i += 1
+	}
+	let buf = List[U8].WithCapacity(hLen + 1 + cp.byteLen * 2)
+	AppendBytes(buf, vInit.AsSlice())
+	buf.Push(0x00u8)
+	AppendBytes(buf, xOct.AsSlice())
+	AppendBytes(buf, hOct.AsSlice())
+	var key = HmacBytes(cp.hashAlg, kInit.AsSlice(), buf.AsSlice())
+	var val = HmacBytes(cp.hashAlg, key.AsSlice(), vInit.AsSlice())
+	buf.Clear()
+	AppendBytes(buf, val.AsSlice())
+	buf.Push(0x01u8)
+	AppendBytes(buf, xOct.AsSlice())
+	AppendBytes(buf, hOct.AsSlice())
+	key = HmacBytes(cp.hashAlg, key.AsSlice(), buf.AsSlice())
+	val = HmacBytes(cp.hashAlg, key.AsSlice(), val.AsSlice())
+
+	let gJac = JacFromAffinePlain(cp.gx, cp.gy, cp)
+	var attempt: I64 = 0
+	for attempt < 128 {
+		let tBuf = List[U8].WithCapacity(cp.byteLen + hLen)
+		for tBuf.Len() < cp.byteLen {
+			val = HmacBytes(cp.hashAlg, key.AsSlice(), val.AsSlice())
+			AppendBytes(tBuf, val.AsSlice())
+		}
+		let kCand = BigFromBeBytes(tBuf.AsSlice()[0..cp.byteLen])
+		if !BigIsZero(kCand.AsSlice()) && BigCmp(kCand.AsSlice(), cp.n) < 0 {
+			let rJac = JacScalarMul(kCand.AsSlice(), gJac, cp)
+			if !rJac.inf {
+				let aff = JacToAffinePlain(rJac, cp)
+				let rx = aff.a
+				let r = if BigCmp(rx.AsSlice(), cp.n) >= 0 { BigSub(rx.AsSlice(), cp.n) } else { rx }
+				if !BigIsZero(r.AsSlice()) {
+					let kInv = MontModPowWindow(kCand.AsSlice(), cp.nM2, cp.n, cp.r2N, cp.oneN, cp.n0N, cp.k)
+					let rd = ScalarMulModN(r.AsSlice(), priv.d.AsSlice(), cp)
+					let zFixed = ZeroLimbs(cp.k)
+					let rdFixed = ZeroLimbs(cp.k)
+					let sum = ZeroLimbs(cp.k)
+					CopyFixed(zFixed, z.AsSlice(), cp.k)
+					CopyFixed(rdFixed, rd.AsSlice(), cp.k)
+					FpAddInto(zFixed.AsSlice(), rdFixed.AsSlice(), cp.n, cp.k, sum)
+					let s = ScalarMulModN(kInv.AsSlice(), sum.AsSlice(), cp)
+					ZeroizeLimbs(kCand)
+					ZeroizeLimbs(kInv)
+					ZeroizeBytes(key)
+					ZeroizeBytes(val)
+					ZeroizeBytes(xOct)
+					ZeroizeBytes(tBuf)
+					if !BigIsZero(s.AsSlice()) {
+						return .Ok(EncodeEcdsaDer(r.AsSlice(), s.AsSlice()))
+					}
+				}
+			}
+		}
+		// RFC 6979 step h.3: advance K and V.
+		buf.Clear()
+		AppendBytes(buf, val.AsSlice())
+		buf.Push(0x00u8)
+		key = HmacBytes(cp.hashAlg, key.AsSlice(), buf.AsSlice())
+		val = HmacBytes(cp.hashAlg, key.AsSlice(), val.AsSlice())
+		ZeroizeLimbs(kCand)
+		ZeroizeBytes(tBuf)
+		attempt += 1
+	}
+	ZeroizeBytes(key)
+	ZeroizeBytes(val)
+	ZeroizeBytes(xOct)
+	.Err(RsaError.New(.Crypto, "RFC 6979 nonce generation exhausted retry budget"))
+}
+
+/// Verifies a strict DER-encoded ECDSA signature over `msg` against `pubKey`.
+/// Rejects invalid curve points, trailing bytes, non-canonical DER integers, and out-of-range `(r, s)`.
+pub fun EcdsaVerify(pubKey: EcPublicKey, msg: Slice[U8], derSig: Slice[U8]) -> Bool {
+	let cp = GetEcParams(pubKey.curve)
+	if !IsValidCurvePoint(pubKey.x.AsSlice(), pubKey.y.AsSlice(), cp) {
+		return false
+	}
+	let sigPair = match ParseEcdsaDer(derSig, cp) {
+		.Some(pair) => pair
+		.None => return false
+	}
+	let r = sigPair.a
+	let s = sigPair.b
+	let h1 = HashBytes(cp.hashAlg, msg)
+	let z = HashToScalarModN(h1.AsSlice(), cp)
+	let w = MontModPowWindow(s.AsSlice(), cp.nM2, cp.n, cp.r2N, cp.oneN, cp.n0N, cp.k)
+	let u1 = ScalarMulModN(z.AsSlice(), w.AsSlice(), cp)
+	let u2 = ScalarMulModN(r.AsSlice(), w.AsSlice(), cp)
+	let gJac = JacFromAffinePlain(cp.gx, cp.gy, cp)
+	let qJac = JacFromAffinePlain(pubKey.x.AsSlice(), pubKey.y.AsSlice(), cp)
+	let p1 = JacScalarMul(u1.AsSlice(), gJac, cp)
+	let p2 = JacScalarMul(u2.AsSlice(), qJac, cp)
+	let pt = JacAdd(p1, p2, cp)
+	if pt.inf { return false }
+	let aff = JacToAffinePlain(pt, cp)
+	let px = aff.a
+	let pxModN = if BigCmp(px.AsSlice(), cp.n) >= 0 { BigSub(px.AsSlice(), cp.n) } else { px }
+	BigCmp(pxModN.AsSlice(), r.AsSlice()) == 0
+}

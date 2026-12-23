@@ -1,0 +1,195 @@
+//! RFC 8017 RSA PKCS#1 v1.5 (strict constant-time DigestInfo verification) and RSA-PSS signatures.
+
+// RFC 8017 §9.2 Note 1 canonical DER DigestInfo prefixes in .rodata (C3).
+const DIGEST_INFO_SHA256: Slice[U8] = [0x30u8, 0x31u8, 0x30u8, 0x0Du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x01u8, 0x05u8, 0x00u8, 0x04u8, 0x20u8]
+const DIGEST_INFO_SHA384: Slice[U8] = [0x30u8, 0x41u8, 0x30u8, 0x0Du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x02u8, 0x05u8, 0x00u8, 0x04u8, 0x30u8]
+const DIGEST_INFO_SHA512: Slice[U8] = [0x30u8, 0x51u8, 0x30u8, 0x0Du8, 0x06u8, 0x09u8, 0x60u8, 0x86u8, 0x48u8, 0x01u8, 0x65u8, 0x03u8, 0x04u8, 0x02u8, 0x03u8, 0x05u8, 0x00u8, 0x04u8, 0x40u8]
+
+/// Returns the canonical DER `DigestInfo` prefix bytes for `alg`.
+fun DigestInfoPrefix(alg: HashAlg) -> Slice[U8] {
+	match alg {
+		.Sha256 => DIGEST_INFO_SHA256
+		.Sha384 => DIGEST_INFO_SHA384
+		.Sha512 => DIGEST_INFO_SHA512
+	}
+}
+
+/// Builds the exact RFC 8017 §9.2 EMSA-PKCS1-v1_5 encoded message block of length `k`.
+fun BuildPkcs1v15Em(alg: HashAlg, msg: Slice[U8], k: I64) -> List[U8] ! RsaError {
+	let prefix = DigestInfoPrefix(alg)
+	let digest = HashBytes(alg, msg)
+	let tLen = prefix.Len() + digest.Len()
+	if k < tLen + 11 {
+		return .Err(RsaError.New(.InvalidPadding, "RSA modulus too small for PKCS#1 v1.5 DigestInfo"))
+	}
+	let em = List[U8].WithCapacity(k)
+	em.Push(0x00u8)
+	em.Push(0x01u8)
+	let psLen = k - tLen - 3
+	var i: I64 = 0
+	for i < psLen {
+		em.Push(0xFFu8)
+		i += 1
+	}
+	em.Push(0x00u8)
+	AppendBytes(em, prefix)
+	AppendBytes(em, digest.AsSlice())
+	.Ok(em)
+}
+
+/// Signs `msg` using RSASSA-PKCS1-v1_5 (RFC 8017 §8.2.1).
+pub fun SignPkcs1v15(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8]) -> List[U8] ! RsaError {
+	if !priv.pubKey.IsValid() {
+		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
+	}
+	let k = priv.pubKey.byteLen
+	let em = try BuildPkcs1v15Em(alg, msg, k)
+	let m = BigFromBeBytes(em.AsSlice())
+	let s = try RsaPrivatePow(priv, m.AsSlice())
+	BigToBeBytesFixed(s.AsSlice(), k)
+}
+
+/// Verifies an RSASSA-PKCS1-v1_5 signature (RFC 8017 §8.2.2).
+///
+/// Uses strict fixed-length full-block constant-time comparison against the canonical
+/// `0x00 || 0x01 || 0xFF... || 0x00 || DigestInfo(alg) || H(msg)` block (Bleichenbacher defense).
+pub fun VerifyPkcs1v15(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice[U8]) -> Bool {
+	if !pubKey.IsValid() { return false }
+	let k = pubKey.byteLen
+	if sig.Len() != k { return false }
+	let s = BigFromBeBytes(sig)
+	if BigCmp(s.AsSlice(), pubKey.n.AsSlice()) >= 0 { return false }
+	let m = RsaPublicPow(pubKey, s.AsSlice())
+	let em = match BigToBeBytesFixed(m.AsSlice(), k) {
+		.Ok(b) => b
+		.Err(_) => return false
+	}
+	let expected = match BuildPkcs1v15Em(alg, msg, k) {
+		.Ok(b) => b
+		.Err(_) => return false
+	}
+	ConstantTimeEqSlice(em.AsSlice(), expected.AsSlice())
+}
+
+/// Deterministic RFC 8017 §8.1.1 / §9.1.1 RSASSA-PSS signing with caller-supplied `salt`.
+pub fun SignPssWithSalt(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8], salt: Slice[U8]) -> List[U8] ! RsaError {
+	if !priv.pubKey.IsValid() {
+		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
+	}
+	let k = priv.pubKey.byteLen
+	let modBits = priv.pubKey.bitLen
+	let emBits = modBits - 1
+	let emLen = (emBits + 7) / 8
+	let hLen = HashLen(alg)
+	let sLen = salt.Len()
+	if emLen < hLen + sLen + 2 {
+		return .Err(RsaError.New(.InvalidPadding, "RSA modulus too small for PSS salt length"))
+	}
+	let mHash = HashBytes(alg, msg)
+	// M' = 0x00*8 || mHash || salt
+	let mPrime = List[U8].WithCapacity(8 + hLen + sLen)
+	var z: I64 = 0
+	for z < 8 {
+		mPrime.Push(0u8)
+		z += 1
+	}
+	AppendBytes(mPrime, mHash.AsSlice())
+	AppendBytes(mPrime, salt)
+	let h = HashBytes(alg, mPrime.AsSlice())
+	// DB = PS (0x00 * (emLen - sLen - hLen - 2)) || 0x01 || salt
+	let dbLen = emLen - hLen - 1
+	let db = List[U8].WithCapacity(dbLen)
+	let psLen = emLen - sLen - hLen - 2
+	var p: I64 = 0
+	for p < psLen {
+		db.Push(0u8)
+		p += 1
+	}
+	db.Push(0x01u8)
+	AppendBytes(db, salt)
+	let dbMask = Mgf1(h.AsSlice(), dbLen, alg)
+	var i: I64 = 0
+	for i < dbLen {
+		db.Set(i, db[i] ^ dbMask[i])
+		i += 1
+	}
+	let unusedBits = 8 * emLen - emBits
+	if unusedBits > 0 {
+		let topMask = (0xFFu32 >> unusedBits as U32) as U8
+		db.Set(0, db[0] & topMask)
+	}
+	// EM = maskedDB || H || 0xBC
+	let em = List[U8].WithCapacity(emLen)
+	AppendBytes(em, db.AsSlice())
+	AppendBytes(em, h.AsSlice())
+	em.Push(0xBCu8)
+	let m = BigFromBeBytes(em.AsSlice())
+	let s = try RsaPrivatePow(priv, m.AsSlice())
+	BigToBeBytesFixed(s.AsSlice(), k)
+}
+
+/// Verifies an RSASSA-PSS signature (RFC 8017 §8.1.2 / §9.1.2).
+/// Supports standard auto-recovered salt lengths (`0..=emLen - hLen - 2`).
+pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice[U8]) -> Bool {
+	if !pubKey.IsValid() { return false }
+	let k = pubKey.byteLen
+	if sig.Len() != k { return false }
+	let s = BigFromBeBytes(sig)
+	if BigCmp(s.AsSlice(), pubKey.n.AsSlice()) >= 0 { return false }
+	let m = RsaPublicPow(pubKey, s.AsSlice())
+	let emFull = match BigToBeBytesFixed(m.AsSlice(), k) {
+		.Ok(b) => b
+		.Err(_) => return false
+	}
+	let emBits = pubKey.bitLen - 1
+	let emLen = (emBits + 7) / 8
+	let hLen = HashLen(alg)
+	if emLen < hLen + 2 || emLen > k { return false }
+	let padLen = k - emLen
+	var pi: I64 = 0
+	for pi < padLen {
+		if emFull[pi] != 0u8 { return false }
+		pi += 1
+	}
+	let em = emFull.AsSlice()[padLen..k]
+	if em[emLen - 1] != 0xBCu8 { return false }
+	let dbLen = emLen - hLen - 1
+	let maskedDb = em[0..dbLen]
+	let h = em[dbLen..dbLen + hLen]
+	let unusedBits = 8 * emLen - emBits
+	let topMask: U8 = if unusedBits > 0 { (0xFFu32 >> unusedBits as U32) as U8 } else { 0xFFu8 }
+	if maskedDb[0] & (topMask ^ 0xFFu8) != 0u8 { return false }
+	let dbMask = Mgf1(h, dbLen, alg)
+	let db = List[U8].WithCapacity(dbLen)
+	var i: I64 = 0
+	for i < dbLen {
+		db.Push(maskedDb[i] ^ dbMask[i])
+		i += 1
+	}
+	db.Set(0, db[0] & topMask)
+	// Verify DB = 0x00* || 0x01 || salt
+	var sepIdx: I64 = -1
+	var j: I64 = 0
+	for j < dbLen {
+		let b = db[j]
+		if b != 0u8 {
+			if b != 0x01u8 { return false }
+			sepIdx = j
+			break
+		}
+		j += 1
+	}
+	if sepIdx < 0 { return false }
+	let salt = db.AsSlice()[sepIdx + 1..dbLen]
+	let mHash = HashBytes(alg, msg)
+	let mPrime = List[U8].WithCapacity(8 + hLen + salt.Len())
+	var z: I64 = 0
+	for z < 8 {
+		mPrime.Push(0u8)
+		z += 1
+	}
+	AppendBytes(mPrime, mHash.AsSlice())
+	AppendBytes(mPrime, salt)
+	let hPrime = HashBytes(alg, mPrime.AsSlice())
+	ConstantTimeEqSlice(h, hPrime.AsSlice())
+}
