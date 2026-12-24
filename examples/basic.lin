@@ -1,0 +1,6 @@
+import rsa
+
+pub fun Main() -> I64 {
+	Println("rsa package ready, hash len=" + rsa.HashLen(.Sha256).ToString())
+	0
+}

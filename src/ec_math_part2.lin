@@ -1,0 +1,161 @@
+@NoGC
+fun JacDoubleInto64(pt: JacPoint64, ptInf: Bool, p: Slice[U64], n0: U64, k64: I64, aIsZero: Bool, dst: JacPoint64, sc: EcScratch64) -> Bool {
+	if ptInf || FixedIsZero64(pt.y.AsSlice(), k64) { return true }
+	if aIsZero {
+		MontMulIntoU64(pt.x.AsSlice(), pt.x.AsSlice(), p, n0, k64, sc.a, sc.tmp)
+		MontMulIntoU64(pt.y.AsSlice(), pt.y.AsSlice(), p, n0, k64, sc.b, sc.tmp)
+		MontMulIntoU64(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k64, sc.c, sc.tmp)
+		FpAddIntoU64(pt.x.AsSlice(), sc.b.AsSlice(), p, k64, sc.t1)
+		MontMulIntoU64(sc.t1.AsSlice(), sc.t1.AsSlice(), p, n0, k64, sc.t1, sc.tmp)
+		FpSubIntoU64(sc.t1.AsSlice(), sc.a.AsSlice(), p, k64, sc.t1)
+		FpSubIntoU64(sc.t1.AsSlice(), sc.c.AsSlice(), p, k64, sc.t1)
+		FpAddIntoU64(sc.t1.AsSlice(), sc.t1.AsSlice(), p, k64, sc.d)
+		FpAddIntoU64(sc.a.AsSlice(), sc.a.AsSlice(), p, k64, sc.e)
+		FpAddIntoU64(sc.e.AsSlice(), sc.a.AsSlice(), p, k64, sc.e)
+		MontMulIntoU64(sc.e.AsSlice(), sc.e.AsSlice(), p, n0, k64, sc.f, sc.tmp)
+		FpSubIntoU64(sc.f.AsSlice(), sc.d.AsSlice(), p, k64, sc.ox)
+		FpSubIntoU64(sc.ox.AsSlice(), sc.d.AsSlice(), p, k64, sc.ox)
+		FpSubIntoU64(sc.d.AsSlice(), sc.ox.AsSlice(), p, k64, sc.t1)
+		MontMulIntoU64(sc.e.AsSlice(), sc.t1.AsSlice(), p, n0, k64, sc.oy, sc.tmp)
+		FpAddIntoU64(sc.c.AsSlice(), sc.c.AsSlice(), p, k64, sc.c)
+		FpAddIntoU64(sc.c.AsSlice(), sc.c.AsSlice(), p, k64, sc.c)
+		FpAddIntoU64(sc.c.AsSlice(), sc.c.AsSlice(), p, k64, sc.c)
+		FpSubIntoU64(sc.oy.AsSlice(), sc.c.AsSlice(), p, k64, sc.oy)
+		MontMulIntoU64(pt.y.AsSlice(), pt.z.AsSlice(), p, n0, k64, sc.oz, sc.tmp)
+		FpAddIntoU64(sc.oz.AsSlice(), sc.oz.AsSlice(), p, k64, sc.oz)
+		CopyFixed64(dst.x, sc.ox.AsSlice(), k64)
+		CopyFixed64(dst.y, sc.oy.AsSlice(), k64)
+		CopyFixed64(dst.z, sc.oz.AsSlice(), k64)
+		return false
+	}
+	MontMulIntoU64(pt.z.AsSlice(), pt.z.AsSlice(), p, n0, k64, sc.a, sc.tmp)
+	MontMulIntoU64(pt.y.AsSlice(), pt.y.AsSlice(), p, n0, k64, sc.b, sc.tmp)
+	MontMulIntoU64(pt.x.AsSlice(), sc.b.AsSlice(), p, n0, k64, sc.c, sc.tmp)
+	FpSubIntoU64(pt.x.AsSlice(), sc.a.AsSlice(), p, k64, sc.t1)
+	FpAddIntoU64(pt.x.AsSlice(), sc.a.AsSlice(), p, k64, sc.t2)
+	MontMulIntoU64(sc.t1.AsSlice(), sc.t2.AsSlice(), p, n0, k64, sc.d, sc.tmp)
+	FpAddIntoU64(sc.d.AsSlice(), sc.d.AsSlice(), p, k64, sc.t1)
+	FpAddIntoU64(sc.t1.AsSlice(), sc.d.AsSlice(), p, k64, sc.d)
+	FpAddIntoU64(sc.c.AsSlice(), sc.c.AsSlice(), p, k64, sc.e)
+	FpAddIntoU64(sc.e.AsSlice(), sc.e.AsSlice(), p, k64, sc.e)
+	FpAddIntoU64(sc.e.AsSlice(), sc.e.AsSlice(), p, k64, sc.f)
+	MontMulIntoU64(sc.d.AsSlice(), sc.d.AsSlice(), p, n0, k64, sc.ox, sc.tmp)
+	FpSubIntoU64(sc.ox.AsSlice(), sc.f.AsSlice(), p, k64, sc.ox)
+	FpAddIntoU64(pt.y.AsSlice(), pt.z.AsSlice(), p, k64, sc.oz)
+	MontMulIntoU64(sc.oz.AsSlice(), sc.oz.AsSlice(), p, n0, k64, sc.oz, sc.tmp)
+	FpSubIntoU64(sc.oz.AsSlice(), sc.b.AsSlice(), p, k64, sc.oz)
+	FpSubIntoU64(sc.oz.AsSlice(), sc.a.AsSlice(), p, k64, sc.oz)
+	FpSubIntoU64(sc.e.AsSlice(), sc.ox.AsSlice(), p, k64, sc.t1)
+	MontMulIntoU64(sc.d.AsSlice(), sc.t1.AsSlice(), p, n0, k64, sc.oy, sc.tmp)
+	MontMulIntoU64(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k64, sc.t2, sc.tmp)
+	FpAddIntoU64(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k64, sc.t2)
+	FpAddIntoU64(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k64, sc.t2)
+	FpAddIntoU64(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k64, sc.t2)
+	FpSubIntoU64(sc.oy.AsSlice(), sc.t2.AsSlice(), p, k64, sc.oy)
+	CopyFixed64(dst.x, sc.ox.AsSlice(), k64)
+	CopyFixed64(dst.y, sc.oy.AsSlice(), k64)
+	CopyFixed64(dst.z, sc.oz.AsSlice(), k64)
+	false
+}
+
+@NoGC
+fun JacAddInto64(p1: JacPoint64, p1Inf: Bool, p2: JacPoint64, p2Inf: Bool, p: Slice[U64], n0: U64, k64: I64, aIsZero: Bool, dst: JacPoint64, sc: EcScratch64) -> Bool {
+	if p1Inf {
+		if p2Inf { return true }
+		CopyPoint64(dst, p2, k64)
+		return false
+	}
+	if p2Inf {
+		CopyPoint64(dst, p1, k64)
+		return false
+	}
+	MontMulIntoU64(p1.z.AsSlice(), p1.z.AsSlice(), p, n0, k64, sc.z1z1, sc.tmp)
+	MontMulIntoU64(p2.z.AsSlice(), p2.z.AsSlice(), p, n0, k64, sc.z2z2, sc.tmp)
+	MontMulIntoU64(p1.x.AsSlice(), sc.z2z2.AsSlice(), p, n0, k64, sc.u1, sc.tmp)
+	MontMulIntoU64(p2.x.AsSlice(), sc.z1z1.AsSlice(), p, n0, k64, sc.u2, sc.tmp)
+	MontMulIntoU64(p1.y.AsSlice(), p2.z.AsSlice(), p, n0, k64, sc.s1, sc.tmp)
+	MontMulIntoU64(sc.s1.AsSlice(), sc.z2z2.AsSlice(), p, n0, k64, sc.s1, sc.tmp)
+	MontMulIntoU64(p2.y.AsSlice(), p1.z.AsSlice(), p, n0, k64, sc.s2, sc.tmp)
+	MontMulIntoU64(sc.s2.AsSlice(), sc.z1z1.AsSlice(), p, n0, k64, sc.s2, sc.tmp)
+	if FixedEq64(sc.u1.AsSlice(), sc.u2.AsSlice(), k64) {
+		if !FixedEq64(sc.s1.AsSlice(), sc.s2.AsSlice(), k64) { return true }
+		return JacDoubleInto64(p1, false, p, n0, k64, aIsZero, dst, sc)
+	}
+	FpSubIntoU64(sc.u2.AsSlice(), sc.u1.AsSlice(), p, k64, sc.a)
+	FpAddIntoU64(sc.a.AsSlice(), sc.a.AsSlice(), p, k64, sc.b)
+	MontMulIntoU64(sc.b.AsSlice(), sc.b.AsSlice(), p, n0, k64, sc.c, sc.tmp)
+	MontMulIntoU64(sc.a.AsSlice(), sc.c.AsSlice(), p, n0, k64, sc.d, sc.tmp)
+	FpSubIntoU64(sc.s2.AsSlice(), sc.s1.AsSlice(), p, k64, sc.e)
+	FpAddIntoU64(sc.e.AsSlice(), sc.e.AsSlice(), p, k64, sc.e)
+	MontMulIntoU64(sc.u1.AsSlice(), sc.c.AsSlice(), p, n0, k64, sc.f, sc.tmp)
+	MontMulIntoU64(sc.e.AsSlice(), sc.e.AsSlice(), p, n0, k64, sc.ox, sc.tmp)
+	FpSubIntoU64(sc.ox.AsSlice(), sc.d.AsSlice(), p, k64, sc.ox)
+	FpSubIntoU64(sc.ox.AsSlice(), sc.f.AsSlice(), p, k64, sc.ox)
+	FpSubIntoU64(sc.ox.AsSlice(), sc.f.AsSlice(), p, k64, sc.ox)
+	FpSubIntoU64(sc.f.AsSlice(), sc.ox.AsSlice(), p, k64, sc.t1)
+	MontMulIntoU64(sc.e.AsSlice(), sc.t1.AsSlice(), p, n0, k64, sc.oy, sc.tmp)
+	MontMulIntoU64(sc.s1.AsSlice(), sc.d.AsSlice(), p, n0, k64, sc.t2, sc.tmp)
+	FpAddIntoU64(sc.t2.AsSlice(), sc.t2.AsSlice(), p, k64, sc.t2)
+	FpSubIntoU64(sc.oy.AsSlice(), sc.t2.AsSlice(), p, k64, sc.oy)
+	FpAddIntoU64(p1.z.AsSlice(), p2.z.AsSlice(), p, k64, sc.oz)
+	MontMulIntoU64(sc.oz.AsSlice(), sc.oz.AsSlice(), p, n0, k64, sc.oz, sc.tmp)
+	FpSubIntoU64(sc.oz.AsSlice(), sc.z1z1.AsSlice(), p, k64, sc.oz)
+	FpSubIntoU64(sc.oz.AsSlice(), sc.z2z2.AsSlice(), p, k64, sc.oz)
+	MontMulIntoU64(sc.oz.AsSlice(), sc.a.AsSlice(), p, n0, k64, sc.oz, sc.tmp)
+	CopyFixed64(dst.x, sc.ox.AsSlice(), k64)
+	CopyFixed64(dst.y, sc.oy.AsSlice(), k64)
+	CopyFixed64(dst.z, sc.oz.AsSlice(), k64)
+	false
+}
+
+/// Scalar multiplication `scalar * pt` using Montgomery ladder accelerated with Base-2^64 `U128`.
+fun JacScalarMul(scalar: Slice[U32], pt: JacPoint, cp: EcParams) -> JacPoint {
+	let k = cp.k
+	let k64 = k / 2
+	let bits = cp.byteLen * 8
+	let p64 = Limbs32To64Fixed(cp.p, k64)
+	let pSlice = p64.AsSlice()
+	let n0 = MontN0Inv64(p64[0])
+	let sc = EcScratch64New(k64)
+	let r0 = JacInfinity64(k64)
+	var r0Inf = true
+	let r1 = JacPoint64{
+		x: Limbs32To64Fixed(pt.x.AsSlice(), k64)
+		y: Limbs32To64Fixed(pt.y.AsSlice(), k64)
+		z: Limbs32To64Fixed(pt.z.AsSlice(), k64)
+	}
+	var r1Inf = pt.inf
+	var i = bits - 1
+	for i >= 0 {
+		if BigBitAt(scalar, i) {
+			r0Inf = JacAddInto64(r0, r0Inf, r1, r1Inf, pSlice, n0, k64, cp.aIsZero, r0, sc)
+			r1Inf = JacDoubleInto64(r1, r1Inf, pSlice, n0, k64, cp.aIsZero, r1, sc)
+		} else {
+			r1Inf = JacAddInto64(r0, r0Inf, r1, r1Inf, pSlice, n0, k64, cp.aIsZero, r1, sc)
+			r0Inf = JacDoubleInto64(r0, r0Inf, pSlice, n0, k64, cp.aIsZero, r0, sc)
+		}
+		i -= 1
+	}
+	let ox = ZeroLimbs(k)
+	let oy = ZeroLimbs(k)
+	let oz = ZeroLimbs(k)
+	var j: I64 = 0
+	for j < k64 {
+		let wx = r0.x[j]
+		let wy = r0.y[j]
+		let wz = r0.z[j]
+		ox.Set(j * 2, (wx & 0xFFFFFFFFu64) as U32)
+		ox.Set(j * 2 + 1, (wx >> 32) as U32)
+		oy.Set(j * 2, (wy & 0xFFFFFFFFu64) as U32)
+		oy.Set(j * 2 + 1, (wy >> 32) as U32)
+		oz.Set(j * 2, (wz & 0xFFFFFFFFu64) as U32)
+		oz.Set(j * 2 + 1, (wz >> 32) as U32)
+		j += 1
+	}
+	JacPoint{
+		x: ox
+		y: oy
+		z: oz
+		inf: r0Inf
+	}
+}
