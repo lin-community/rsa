@@ -6,7 +6,7 @@ import crypto
 fun MustHexDecode(h: String) -> List[U8] {
 	match crypto.HexToBytes(h) {
 		.Ok(b) => b
-		.Err(e) => panic ("hex decode failed: " + e)
+		.Err(e) => panic ("hex decode failed: " + e.ToString())
 	}
 }
 

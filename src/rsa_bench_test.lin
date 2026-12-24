@@ -6,7 +6,7 @@ import crypto
 fun BenchHex(h: String) -> List[U8] {
 	match crypto.HexToBytes(h) {
 		.Ok(b) => b
-		.Err(e) => panic ("bench hex: " + e)
+		.Err(e) => panic ("bench hex: " + e.ToString())
 	}
 }
 
