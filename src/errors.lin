@@ -1,6 +1,6 @@
 //! Structured error types, algorithm enums, key types, and shared byte/hash/MGF1 helpers.
 
-import crypto
+import std.crypto as stdCrypto
 
 /// Classification of errors returned by RSA and ECDSA operations.
 pub enum RsaErrorKind {
@@ -189,41 +189,49 @@ fun AppendBytes(dst: List[U8], src: Slice[U8]) {
 	}
 }
 
-/// Best-effort zeroization of a mutable byte buffer.
+/// Volatile zeroization of a mutable byte buffer (delegating to `std.crypto.Zeroize`).
 fun ZeroizeBytes(buf: List[U8]) {
-	let n = buf.Len()
-	var i: I64 = 0
-	for i < n {
-		buf.Set(i, 0u8)
-		i += 1
-	}
+	stdCrypto.Zeroize(buf.AsSlice())
 }
 
-/// Constant-time equality check over two byte slices (delegating to `crypto.ConstantTimeEqual`).
+/// Constant-time equality check over two byte slices (delegating to `std.crypto.ConstantTimeEq`).
 fun ConstantTimeEqSlice(a: Slice[U8], b: Slice[U8]) -> Bool {
-	let la = BytesFromSlice(a)
-	let lb = BytesFromSlice(b)
-	crypto.ConstantTimeEqual(la, lb)
+	stdCrypto.ConstantTimeEq(a, b)
 }
 
-/// Computes the hash digest of `data` using `alg`.
+/// Computes the hash digest of `data` using `alg` (delegating to `std.crypto`).
 pub fun HashBytes(alg: HashAlg, data: Slice[U8]) -> List[U8] {
-	let input = BytesFromSlice(data)
 	match alg {
-		.Sha256 => crypto.Sha256(input)
-		.Sha384 => crypto.Sha384(input)
-		.Sha512 => crypto.Sha512(input)
+		.Sha256 => {
+			let d = stdCrypto.Sha256(data)
+			BytesFromSlice(d.AsSlice())
+		}
+		.Sha384 => {
+			let d = stdCrypto.Sha384(data)
+			BytesFromSlice(d.AsSlice())
+		}
+		.Sha512 => {
+			let d = stdCrypto.Sha512(data)
+			BytesFromSlice(d.AsSlice())
+		}
 	}
 }
 
-/// Computes HMAC over `data` under `key` using `alg`.
+/// Computes HMAC over `data` under `key` using `alg` (delegating to `std.crypto`).
 fun HmacBytes(alg: HashAlg, key: Slice[U8], data: Slice[U8]) -> List[U8] {
-	let k = BytesFromSlice(key)
-	let d = BytesFromSlice(data)
 	match alg {
-		.Sha256 => crypto.HmacSha256(k, d)
-		.Sha384 => crypto.HmacSha384(k, d)
-		.Sha512 => crypto.HmacSha512(k, d)
+		.Sha256 => {
+			let mac = stdCrypto.HmacSha256(key, data)
+			BytesFromSlice(mac.AsSlice())
+		}
+		.Sha384 => {
+			let mac = stdCrypto.HmacSha384(key, data)
+			BytesFromSlice(mac.AsSlice())
+		}
+		.Sha512 => {
+			let mac = stdCrypto.HmacSha512(key, data)
+			BytesFromSlice(mac.AsSlice())
+		}
 	}
 }
 
@@ -244,19 +252,35 @@ fun Mgf1(seed: Slice[U8], maskLen: I64, alg: HashAlg) -> List[U8] {
 		buf.Set(off + 1, (counter >> 16 & 0xFFu32) as U8)
 		buf.Set(off + 2, (counter >> 8 & 0xFFu32) as U8)
 		buf.Set(off + 3, (counter & 0xFFu32) as U8)
-		let block = match alg {
-			.Sha256 => crypto.Sha256(buf)
-			.Sha384 => crypto.Sha384(buf)
-			.Sha512 => crypto.Sha512(buf)
-		}
 		var take = maskLen - out.Len()
 		if take > hLen {
 			take = hLen
 		}
-		var j: I64 = 0
-		for j < take {
-			out.Push(block[j])
-			j += 1
+		match alg {
+			.Sha256 => {
+				let block = stdCrypto.Sha256(buf.AsSlice())
+				var j: I64 = 0
+				for j < take {
+					out.Push(block[j])
+					j += 1
+				}
+			}
+			.Sha384 => {
+				let block = stdCrypto.Sha384(buf.AsSlice())
+				var j: I64 = 0
+				for j < take {
+					out.Push(block[j])
+					j += 1
+				}
+			}
+			.Sha512 => {
+				let block = stdCrypto.Sha512(buf.AsSlice())
+				var j: I64 = 0
+				for j < take {
+					out.Push(block[j])
+					j += 1
+				}
+			}
 		}
 		counter = counter + 1u32
 	}
