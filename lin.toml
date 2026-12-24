@@ -1,6 +1,6 @@
 [package]
 name = "rsa"
-version = "0.2.2"
+version = "0.2.3"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin RSA-2048/3072/4096 (PKCS#1 v1.5, PSS, OAEP) and deterministic RFC 6979 ECDSA (P-256, P-384, secp256k1)."
