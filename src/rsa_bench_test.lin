@@ -109,3 +109,38 @@ fun BenchEcdsaP256Verify(b: ^testing.Bench) {
 		panic "bench BenchEcdsaP256Verify failed"
 	}
 }
+
+@Bench
+fun BenchRsa2048MontMulU32(b: ^testing.Bench) {
+	let pubKey = BenchRsaPub()
+	let k = pubKey.mont.k
+	let m = pubKey.mont.m.AsSlice()
+	let r2 = pubKey.mont.r2.AsSlice()
+	let n0Inv = pubKey.mont.n0Inv
+	let acc = ZeroLimbs(k)
+	CopyFixed(acc, pubKey.mont.one.AsSlice(), k)
+	let tmp = ZeroLimbs(k + 2)
+	b.Iter(() => {
+		MontMulInto(acc.AsSlice(), r2, m, n0Inv, k, acc, tmp)
+		b.Keep(acc[0])
+	})
+	b.Keep(acc[0])
+}
+
+@Bench
+fun BenchRsa2048MontMulU64U128(b: ^testing.Bench) {
+	let pubKey = BenchRsaPub()
+	let k64 = pubKey.mont.k / 2
+	let m64 = Limbs32To64Fixed(pubKey.mont.m.AsSlice(), k64)
+	let r264 = Limbs32To64Fixed(pubKey.mont.r2.AsSlice(), k64)
+	let n0Inv64 = MontN0Inv64(m64[0])
+	let acc = Limbs32To64Fixed(pubKey.mont.one.AsSlice(), k64)
+	let tmp = ZeroLimbs64(k64 + 2)
+	let mSlice = m64.AsSlice()
+	let r2Slice = r264.AsSlice()
+	b.Iter(() => {
+		MontMulIntoU64(acc.AsSlice(), r2Slice, mSlice, n0Inv64, k64, acc, tmp)
+		b.Keep(acc[0])
+	})
+	b.Keep(acc[0])
+}
