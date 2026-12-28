@@ -454,129 +454,192 @@ fun FixedEq64(a: Slice[U64], b: Slice[U64], k64: I64) -> Bool {
 /// Constant-time field addition `dst = (a + b) mod m` over fixed-width `k64`-limb `U64` operands.
 @NoGC
 fun FpAddIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], k64: I64, dst: List[U64]) {
-	var carry: U64 = 0u64
-	var i: I64 = 0
-	for i < k64 {
-		let s = a[i] as U128 + b[i] as U128 + carry as U128
-		dst.Set(i, s.Low())
-		carry = s.High()
-		i += 1
+	if k64 <= 0 || a.Len() < k64 || b.Len() < k64 || m.Len() < k64 || dst.Len() < k64 {
+		return
 	}
-	var borrow: U64 = 0u64
-	var j: I64 = 0
-	for j < k64 {
-		let av = dst[j] as U128
-		let sub = m[j] as U128 + borrow as U128
-		let nextBorrow: U64 = if av < sub { 1u64 } else { 0u64 }
-		borrow = nextBorrow
-		j += 1
-	}
-	let keepSub: U64 = if carry != 0u64 || borrow == 0u64 {
-		0xFFFFFFFFFFFFFFFFu64
-	} else {
-		0u64
-	}
-	var borrow2: U64 = 0u64
-	var s2: I64 = 0
-	for s2 < k64 {
-		let tv = dst[s2]
-		let av = tv as U128
-		let sub = m[s2] as U128 + borrow2 as U128
-		let diff = (av - sub).Low()
-		borrow2 = if av < sub { 1u64 } else { 0u64 }
-		dst.Set(s2, (diff & keepSub) | (tv & ~keepSub))
-		s2 += 1
+	let ds = dst.AsSlice()
+	fixed (a) {
+		fixed (b) {
+			fixed (m) {
+				fixed (ds) {
+					// SAFETY: all four slices are pinned by `fixed`; guard checks each length >= `k64 > 0`.
+					unsafe {
+						let ap = a.AsPtr()
+						let bp = b.AsPtr()
+						let mp = m.AsPtr()
+						let dp = ds.AsPtr()
+						var carry: U64 = 0u64
+						var i: I64 = 0
+						for i < k64 {
+							let s = ap[i] as U128 + bp[i] as U128 + carry as U128
+							dp[i] = s.Low()
+							carry = s.High()
+							i += 1
+						}
+						var borrow: U64 = 0u64
+						var j: I64 = 0
+						for j < k64 {
+							let av = dp[j] as U128
+							let sub = mp[j] as U128 + borrow as U128
+							borrow = if av < sub { 1u64 } else { 0u64 }
+							j += 1
+						}
+						let keepSub: U64 = if carry != 0u64 || borrow == 0u64 {
+							0xFFFFFFFFFFFFFFFFu64
+						} else {
+							0u64
+						}
+						var borrow2: U64 = 0u64
+						var s2: I64 = 0
+						for s2 < k64 {
+							let tv = dp[s2]
+							let av = tv as U128
+							let sub = mp[s2] as U128 + borrow2 as U128
+							let diff = (av - sub).Low()
+							borrow2 = if av < sub { 1u64 } else { 0u64 }
+							dp[s2] = (diff & keepSub) | (tv & ~keepSub)
+							s2 += 1
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
 /// Constant-time field subtraction `dst = (a - b) mod m` over fixed-width `k64`-limb `U64` operands.
 @NoGC
 fun FpSubIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], k64: I64, dst: List[U64]) {
-	var borrow: U64 = 0u64
-	var i: I64 = 0
-	for i < k64 {
-		let av = a[i] as U128
-		let sub = b[i] as U128 + borrow as U128
-		dst.Set(i, (av - sub).Low())
-		borrow = if av < sub { 1u64 } else { 0u64 }
-		i += 1
+	if k64 <= 0 || a.Len() < k64 || b.Len() < k64 || m.Len() < k64 || dst.Len() < k64 {
+		return
 	}
-	let mask: U64 = if borrow != 0u64 {
-		0xFFFFFFFFFFFFFFFFu64
-	} else {
-		0u64
-	}
-	var carry: U64 = 0u64
-	var j: I64 = 0
-	for j < k64 {
-		let s = dst[j] as U128 + (m[j] & mask) as U128 + carry as U128
-		dst.Set(j, s.Low())
-		carry = s.High()
-		j += 1
+	let ds = dst.AsSlice()
+	fixed (a) {
+		fixed (b) {
+			fixed (m) {
+				fixed (ds) {
+					// SAFETY: all four slices are pinned by `fixed`; guard checks each length >= `k64 > 0`.
+					unsafe {
+						let ap = a.AsPtr()
+						let bp = b.AsPtr()
+						let mp = m.AsPtr()
+						let dp = ds.AsPtr()
+						var borrow: U64 = 0u64
+						var i: I64 = 0
+						for i < k64 {
+							let av = ap[i] as U128
+							let sub = bp[i] as U128 + borrow as U128
+							dp[i] = (av - sub).Low()
+							borrow = if av < sub { 1u64 } else { 0u64 }
+							i += 1
+						}
+						let mask: U64 = if borrow != 0u64 {
+							0xFFFFFFFFFFFFFFFFu64
+						} else {
+							0u64
+						}
+						var carry: U64 = 0u64
+						var j: I64 = 0
+						for j < k64 {
+							let s = dp[j] as U128 + (mp[j] & mask) as U128 + carry as U128
+							dp[j] = s.Low()
+							carry = s.High()
+							j += 1
+						}
+					}
+				}
+			}
+		}
 	}
 }
 
 /// Constant-time CIOS Montgomery multiplication over Base-2^64 `U64` limbs using native `U128`:
 /// `dst = a * b * R^-1 mod m` where `R = 2^(64 * k64)`.
 /// Requires `a, b, m, dst` length >= `k64`, `tmp` length >= `k64 + 2`, `a < m`, `b < m`.
-/// `dst` MAY alias `a` or `b`. Zero heap allocation, zero raw pointers.
+/// `dst` MAY alias `a` or `b`. Zero heap allocation.
 @NoGC
 fun MontMulIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], n0Inv: U64, k64: I64, dst: List[U64], tmp: List[U64]) {
-	var z: I64 = 0
-	for z < k64 + 2 {
-		tmp.Set(z, 0u64)
-		z += 1
+	if k64 <= 0 || a.Len() < k64 || b.Len() < k64 || m.Len() < k64 || dst.Len() < k64 ||
+			tmp.Len() < 2 || tmp.Len() - 2 < k64 {
+		return
 	}
-	var i: I64 = 0
-	for i < k64 {
-		let ai = a[i] as U128
-		var carry: U64 = 0u64
-		var j: I64 = 0
-		for j < k64 {
-			let prod = tmp[j] as U128 + ai * b[j] as U128 + carry as U128
-			tmp.Set(j, prod.Low())
-			carry = prod.High()
-			j += 1
-		}
-		let sum = tmp[k64] as U128 + carry as U128
-		tmp.Set(k64, sum.Low())
-		tmp.Set(k64 + 1, tmp[k64 + 1] + sum.High())
+	let ds = dst.AsSlice()
+	let ts = tmp.AsSlice()
+	fixed (a) {
+		fixed (b) {
+			fixed (m) {
+				fixed (ds) {
+					fixed (ts) {
+						// SAFETY: all five slices are pinned by `fixed`; overflow-free subtraction guard
+						// guarantees `a, b, m, dst` have >= `k64` limbs and `tmp` has >= `k64 + 2` limbs.
+						// `dst` is only written after reading `a` and `b` finishes, so aliasing is safe.
+						unsafe {
+							let ap = a.AsPtr()
+							let bp = b.AsPtr()
+							let mp = m.AsPtr()
+							let dp = ds.AsPtr()
+							let tp = ts.AsPtr()
+							var z: I64 = 0
+							for z < k64 + 2 {
+								tp[z] = 0u64
+								z += 1
+							}
+							var i: I64 = 0
+							for i < k64 {
+								let ai = ap[i] as U128
+								var carry: U64 = 0u64
+								var j: I64 = 0
+								for j < k64 {
+									let prod = tp[j] as U128 + ai * bp[j] as U128 + carry as U128
+									tp[j] = prod.Low()
+									carry = prod.High()
+									j += 1
+								}
+								let sum = tp[k64] as U128 + carry as U128
+								tp[k64] = sum.Low()
+								tp[k64 + 1] = tp[k64 + 1] + sum.High()
 
-		let u = (tmp[0] * n0Inv) as U128
-		let prod0 = tmp[0] as U128 + u * m[0] as U128
-		var carry2 = prod0.High()
-		var r: I64 = 1
-		for r < k64 {
-			let prod = tmp[r] as U128 + u * m[r] as U128 + carry2 as U128
-			tmp.Set(r - 1, prod.Low())
-			carry2 = prod.High()
-			r += 1
+								let u = (tp[0] * n0Inv) as U128
+								let prod0 = tp[0] as U128 + u * mp[0] as U128
+								var carry2 = prod0.High()
+								var r: I64 = 1
+								for r < k64 {
+									let prod = tp[r] as U128 + u * mp[r] as U128 + carry2 as U128
+									tp[r - 1] = prod.Low()
+									carry2 = prod.High()
+									r += 1
+								}
+								let sum2 = tp[k64] as U128 + carry2 as U128
+								tp[k64 - 1] = sum2.Low()
+								tp[k64] = tp[k64 + 1] + sum2.High()
+								tp[k64 + 1] = 0u64
+								i += 1
+							}
+							// Branchless conditional subtraction: dst = (tmp >= m) ? (tmp - m) : tmp.
+							var borrow: U64 = 0u64
+							var s: I64 = 0
+							for s < k64 {
+								let tv = tp[s] as U128
+								let sub = mp[s] as U128 + borrow as U128
+								dp[s] = (tv - sub).Low()
+								borrow = if tv < sub { 1u64 } else { 0u64 }
+								s += 1
+							}
+							let keepSub: U64 = if tp[k64] != 0u64 || borrow == 0u64 {
+								0xFFFFFFFFFFFFFFFFu64
+							} else {
+								0u64
+							}
+							let keepTmp = ~keepSub
+							var c: I64 = 0
+							for c < k64 {
+								dp[c] = (dp[c] & keepSub) | (tp[c] & keepTmp)
+								c += 1
+							}
+						}
+					}
+				}
+			}
 		}
-		let sum2 = tmp[k64] as U128 + carry2 as U128
-		tmp.Set(k64 - 1, sum2.Low())
-		tmp.Set(k64, tmp[k64 + 1] + sum2.High())
-		tmp.Set(k64 + 1, 0u64)
-		i += 1
-	}
-	// Branchless conditional subtraction: dst = (tmp >= m) ? (tmp - m) : tmp.
-	var borrow: U64 = 0u64
-	var s: I64 = 0
-	for s < k64 {
-		let tv = tmp[s] as U128
-		let sub = m[s] as U128 + borrow as U128
-		dst.Set(s, (tv - sub).Low())
-		borrow = if tv < sub { 1u64 } else { 0u64 }
-		s += 1
-	}
-	let keepSub: U64 = if tmp[k64] != 0u64 || borrow == 0u64 {
-		0xFFFFFFFFFFFFFFFFu64
-	} else {
-		0u64
-	}
-	let keepTmp = ~keepSub
-	var c: I64 = 0
-	for c < k64 {
-		dst.Set(c, (dst[c] & keepSub) | (tmp[c] & keepTmp))
-		c += 1
 	}
 }
