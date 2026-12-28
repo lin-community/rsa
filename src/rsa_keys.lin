@@ -38,15 +38,25 @@ def RsaPublicKey {
 	/// Returns true when the key passes all structural security invariants.
 	pub fun IsValid(self) -> Bool {
 		let bits = BigBitLen(self.n.AsSlice())
-		if bits < RSA_MIN_BITS || bits > RSA_MAX_BITS { return false }
-		if bits != self.bitLen || (bits + 7) / 8 != self.byteLen { return false }
-		if BigIsEven(self.n.AsSlice()) { return false }
+		if bits < RSA_MIN_BITS || bits > RSA_MAX_BITS {
+			return false
+		}
+		if bits != self.bitLen || (bits + 7) / 8 != self.byteLen {
+			return false
+		}
+		if BigIsEven(self.n.AsSlice()) {
+			return false
+		}
 		let three = BigFromU64(3u64)
 		if BigIsEven(self.e.AsSlice()) || BigCmp(self.e.AsSlice(), three.AsSlice()) < 0 {
 			return false
 		}
-		if BigCmp(self.e.AsSlice(), self.n.AsSlice()) >= 0 { return false }
-		if self.mont.k != BigTrimmedLen(self.n.AsSlice()) { return false }
+		if BigCmp(self.e.AsSlice(), self.n.AsSlice()) >= 0 {
+			return false
+		}
+		if self.mont.k != BigTrimmedLen(self.n.AsSlice()) {
+			return false
+		}
 		true
 	}
 }
@@ -91,7 +101,7 @@ fun DecodePositiveInt(doc: asn1.DerDoc, nodeId: asn1.NodeId, label: String) -> L
 	if raw.Len() == 0 {
 		return .Err(RsaError.New(.InvalidKey, "empty " + label + " integer"))
 	}
-	if raw[0] & 0x80u8 != 0u8 {
+	if (raw[0] & 0x80u8) != 0u8 {
 		return .Err(RsaError.New(.InvalidKey, "negative " + label + " integer forbidden"))
 	}
 	.Ok(BigFromBeBytes(raw.AsSlice()))
@@ -364,7 +374,15 @@ pub fun ParsePrivatePem(pem: String) -> RsaPrivateKey ! RsaError {
 
 /// Raw RSA public operation `RSAVP1` / `RSAEP`: `m^e mod n`.
 fun RsaPublicPow(pubKey: RsaPublicKey, m: Slice[U32]) -> List[U32] {
-	MontModPowBinary(m, pubKey.e.AsSlice(), pubKey.mont.m.AsSlice(), pubKey.mont.r2.AsSlice(), pubKey.mont.one.AsSlice(), pubKey.mont.n0Inv, pubKey.mont.k)
+	MontModPowBinary(
+		m,
+		pubKey.e.AsSlice(),
+		pubKey.mont.m.AsSlice(),
+		pubKey.mont.r2.AsSlice(),
+		pubKey.mont.one.AsSlice(),
+		pubKey.mont.n0Inv,
+		pubKey.mont.k,
+	)
 }
 
 /// Raw RSA private operation `RSASP1` / `RSADP`: `c^d mod n` (CRT accelerated with fault verification).
@@ -373,8 +391,24 @@ fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
 	let s = if priv.hasCrt {
 		let cp = BigMod(c, priv.p.AsSlice())
 		let cq = BigMod(c, priv.q.AsSlice())
-		let m1 = MontModPowWindow(cp.AsSlice(), priv.dp.AsSlice(), priv.montP.m.AsSlice(), priv.montP.r2.AsSlice(), priv.montP.one.AsSlice(), priv.montP.n0Inv, priv.montP.k)
-		let m2 = MontModPowWindow(cq.AsSlice(), priv.dq.AsSlice(), priv.montQ.m.AsSlice(), priv.montQ.r2.AsSlice(), priv.montQ.one.AsSlice(), priv.montQ.n0Inv, priv.montQ.k)
+		let m1 = MontModPowWindow(
+			cp.AsSlice(),
+			priv.dp.AsSlice(),
+			priv.montP.m.AsSlice(),
+			priv.montP.r2.AsSlice(),
+			priv.montP.one.AsSlice(),
+			priv.montP.n0Inv,
+			priv.montP.k,
+		)
+		let m2 = MontModPowWindow(
+			cq.AsSlice(),
+			priv.dq.AsSlice(),
+			priv.montQ.m.AsSlice(),
+			priv.montQ.r2.AsSlice(),
+			priv.montQ.one.AsSlice(),
+			priv.montQ.n0Inv,
+			priv.montQ.k,
+		)
 		let m2ModP = BigMod(m2.AsSlice(), priv.p.AsSlice())
 		let diff = if BigCmp(m1.AsSlice(), m2ModP.AsSlice()) >= 0 {
 			BigSub(m1.AsSlice(), m2ModP.AsSlice())
@@ -387,7 +421,15 @@ fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
 		let hq = BigMul(h.AsSlice(), priv.q.AsSlice())
 		BigAdd(m2.AsSlice(), hq.AsSlice())
 	} else {
-		MontModPowWindow(c, priv.d.AsSlice(), priv.pubKey.mont.m.AsSlice(), priv.pubKey.mont.r2.AsSlice(), priv.pubKey.mont.one.AsSlice(), priv.pubKey.mont.n0Inv, priv.pubKey.mont.k)
+		MontModPowWindow(
+			c,
+			priv.d.AsSlice(),
+			priv.pubKey.mont.m.AsSlice(),
+			priv.pubKey.mont.r2.AsSlice(),
+			priv.pubKey.mont.one.AsSlice(),
+			priv.pubKey.mont.n0Inv,
+			priv.pubKey.mont.k,
+		)
 	}
 	// Bellcore fault-attack verification: confirm s^e == c mod n.
 	let check = RsaPublicPow(priv.pubKey, s.AsSlice())

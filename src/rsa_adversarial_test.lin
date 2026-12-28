@@ -1,10 +1,10 @@
 @file:When(BuildTarget.IS_TEST)
 
 import std.testing
-import crypto
+import std.encoding
 
 fun AdvHex(h: String) -> List[U8] {
-	match crypto.HexToBytes(h) {
+	match encoding.HexDecode(h) {
 		.Ok(b) => b
 		.Err(e) => panic ("hex decode failed: " + e.ToString())
 	}
@@ -237,7 +237,9 @@ fun TestEcdsaDerStrictnessAndCurveValidation(t: ^testing.Test) {
 	t.Equal(false, EcdsaVerify(pubKey, msg, trailing.AsSlice()))
 
 	// Non-canonical DER INTEGER with redundant leading 0x00 (SEQUENCE { INTEGER 0x0001, INTEGER 0x01 }).
-	let nonCanon: List[U8] = [0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8, 0x01u8, 0x02u8, 0x01u8, 0x01u8]
+	let nonCanon: List[U8] = [
+		0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8, 0x01u8, 0x02u8, 0x01u8, 0x01u8,
+	]
 	t.Equal(false, EcdsaVerify(pubKey, msg, nonCanon.AsSlice()))
 
 	// Negative DER INTEGER (0x80 high bit without 0x00 pad).

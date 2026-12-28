@@ -248,9 +248,9 @@ fun Mgf1(seed: Slice[U8], maskLen: I64, alg: HashAlg) -> List[U8] {
 	let off = seed.Len()
 	var counter: U32 = 0u32
 	for out.Len() < maskLen {
-		buf.Set(off, (counter >> 24 & 0xFFu32) as U8)
-		buf.Set(off + 1, (counter >> 16 & 0xFFu32) as U8)
-		buf.Set(off + 2, (counter >> 8 & 0xFFu32) as U8)
+		buf.Set(off, ((counter >> 24) & 0xFFu32) as U8)
+		buf.Set(off + 1, ((counter >> 16) & 0xFFu32) as U8)
+		buf.Set(off + 2, ((counter >> 8) & 0xFFu32) as U8)
 		buf.Set(off + 3, (counter & 0xFFu32) as U8)
 		var take = maskLen - out.Len()
 		if take > hLen {

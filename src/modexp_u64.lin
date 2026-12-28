@@ -1,7 +1,16 @@
 /// Base-2^64 `U128` left-to-right binary Montgomery exponentiation (requires even `k >= 2`).
-fun MontModPowBinaryU64(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], k: I64) -> List[U32] {
+fun MontModPowBinaryU64(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	k: I64,
+) -> List[U32] {
 	let expBits = BigBitLen(exp)
-	if expBits == 0 { return BigFromU64(1u64) }
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
 	let k64 = k / 2
 	let m64 = Limbs32To64Fixed(m, k64)
 	let r264 = Limbs32To64Fixed(r2, k64)
@@ -29,10 +38,21 @@ fun MontModPowBinaryU64(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Sl
 }
 
 /// Base-2^64 `U128` 4-bit fixed-window Montgomery exponentiation (requires even `k >= 2`).
-fun MontModPowWindowU64(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], k: I64) -> List[U32] {
+fun MontModPowWindowU64(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	k: I64,
+) -> List[U32] {
 	let expBits = BigBitLen(exp)
-	if expBits == 0 { return BigFromU64(1u64) }
-	if expBits <= 32 { return MontModPowBinaryU64(base, exp, m, r2, one, k) }
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
+	if expBits <= 32 {
+		return MontModPowBinaryU64(base, exp, m, r2, one, k)
+	}
 	let k64 = k / 2
 	let m64 = Limbs32To64Fixed(m, k64)
 	let r264 = Limbs32To64Fixed(r2, k64)

@@ -1,7 +1,13 @@
 //! RFC 8017 RSAES-OAEP encryption and decryption with uniform error handling.
 
 /// Deterministic RFC 8017 §7.1.1 RSAES-OAEP encryption using caller-supplied `seed` (length `HashLen(alg)`).
-pub fun EncryptOaepWithSeed(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], label: Slice[U8], seed: Slice[U8]) -> List[U8] ! RsaError {
+pub fun EncryptOaepWithSeed(
+	pubKey: RsaPublicKey,
+	alg: HashAlg,
+	msg: Slice[U8],
+	label: Slice[U8],
+	seed: Slice[U8],
+) -> List[U8] ! RsaError {
 	if !pubKey.IsValid() {
 		return .Err(RsaError.New(.InvalidKey, "invalid RSA public key"))
 	}

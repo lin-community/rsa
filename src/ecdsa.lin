@@ -102,8 +102,14 @@ pub fun EcPrivateKeyFromBytes(curve: EcCurve, dBytes: Slice[U8]) -> EcPrivateKey
 
 /// RFC 6979 §2.3.2 `bits2int` + reduction modulo `n` (for P-256/P-384/secp256k1 where `qlen == 8 * hlen`).
 fun HashToScalarModN(hash: Slice[U8], cp: EcParams) -> List[U32] {
-	let raw = if hash.Len() > cp.byteLen { BigFromBeBytes(hash[0..cp.byteLen]) } else { BigFromBeBytes(hash) }
-	if BigCmp(raw.AsSlice(), cp.n) >= 0 { return BigSub(raw.AsSlice(), cp.n) }
+	let raw = if hash.Len() > cp.byteLen {
+		BigFromBeBytes(hash[0..cp.byteLen])
+	} else {
+		BigFromBeBytes(hash)
+	}
+	if BigCmp(raw.AsSlice(), cp.n) >= 0 {
+		return BigSub(raw.AsSlice(), cp.n)
+	}
 	raw
 }
 
@@ -128,9 +134,13 @@ fun ParseEcdsaDer(derSig: Slice[U8], cp: EcParams) -> ?LimbPair {
 		.Err(_) => return .None
 	}
 	let root = doc.Root()
-	if !doc.IsSequence(root) { return .None }
+	if !doc.IsSequence(root) {
+		return .None
+	}
 	let kids = doc.Children(root)
-	if kids.Len() != 2 { return .None }
+	if kids.Len() != 2 {
+		return .None
+	}
 	let rRaw = match doc.DecodeIntegerBytes(kids[0]) {
 		.Ok(b) => b
 		.Err(_) => return .None
@@ -139,15 +149,25 @@ fun ParseEcdsaDer(derSig: Slice[U8], cp: EcParams) -> ?LimbPair {
 		.Ok(b) => b
 		.Err(_) => return .None
 	}
-	if rRaw.Len() == 0 || sRaw.Len() == 0 { return .None }
+	if rRaw.Len() == 0 || sRaw.Len() == 0 {
+		return .None
+	}
 	// Reject negative DER integers.
-	if rRaw[0] & 0x80u8 != 0u8 || sRaw[0] & 0x80u8 != 0u8 { return .None }
+	if (rRaw[0] & 0x80u8) != 0u8 || (sRaw[0] & 0x80u8) != 0u8 {
+		return .None
+	}
 	// Reject integers obviously wider than curve byte length (allowing 1 sign-pad 0x00 byte).
-	if rRaw.Len() > cp.byteLen + 1 || sRaw.Len() > cp.byteLen + 1 { return .None }
+	if rRaw.Len() > cp.byteLen + 1 || sRaw.Len() > cp.byteLen + 1 {
+		return .None
+	}
 	let r = BigFromBeBytes(rRaw.AsSlice())
 	let s = BigFromBeBytes(sRaw.AsSlice())
-	if BigIsZero(r.AsSlice()) || BigCmp(r.AsSlice(), cp.n) >= 0 { return .None }
-	if BigIsZero(s.AsSlice()) || BigCmp(s.AsSlice(), cp.n) >= 0 { return .None }
+	if BigIsZero(r.AsSlice()) || BigCmp(r.AsSlice(), cp.n) >= 0 {
+		return .None
+	}
+	if BigIsZero(s.AsSlice()) || BigCmp(s.AsSlice(), cp.n) >= 0 {
+		return .None
+	}
 	.Some(LimbPair{ a: r; b: s })
 }
 
@@ -218,7 +238,11 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 			if !rJac.inf {
 				let aff = JacToAffinePlain(rJac, cp)
 				let rx = aff.a
-				let r = if BigCmp(rx.AsSlice(), cp.n) >= 0 { BigSub(rx.AsSlice(), cp.n) } else { rx }
+				let r = if BigCmp(rx.AsSlice(), cp.n) >= 0 {
+					BigSub(rx.AsSlice(), cp.n)
+				} else {
+					rx
+				}
 				if !BigIsZero(r.AsSlice()) {
 					let kInv = MontModPowWindow(kCand.AsSlice(), cp.nM2, cp.n, cp.r2N, cp.oneN, cp.n0N, cp.k)
 					let rd = ScalarMulModN(r.AsSlice(), priv.d.AsSlice(), cp)
@@ -280,9 +304,15 @@ pub fun EcdsaVerify(pubKey: EcPublicKey, msg: Slice[U8], derSig: Slice[U8]) -> B
 	let p1 = JacScalarMul(u1.AsSlice(), gJac, cp)
 	let p2 = JacScalarMul(u2.AsSlice(), qJac, cp)
 	let pt = JacAdd(p1, p2, cp)
-	if pt.inf { return false }
+	if pt.inf {
+		return false
+	}
 	let aff = JacToAffinePlain(pt, cp)
 	let px = aff.a
-	let pxModN = if BigCmp(px.AsSlice(), cp.n) >= 0 { BigSub(px.AsSlice(), cp.n) } else { px }
+	let pxModN = if BigCmp(px.AsSlice(), cp.n) >= 0 {
+		BigSub(px.AsSlice(), cp.n)
+	} else {
+		px
+	}
 	BigCmp(pxModN.AsSlice(), r.AsSlice()) == 0
 }

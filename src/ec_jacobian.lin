@@ -1,6 +1,17 @@
 @NoGC
-fun JacDoubleInto64(pt: JacPoint64, ptInf: Bool, p: Slice[U64], n0: U64, k64: I64, aIsZero: Bool, dst: JacPoint64, sc: EcScratch64) -> Bool {
-	if ptInf || FixedIsZero64(pt.y.AsSlice(), k64) { return true }
+fun JacDoubleInto64(
+	pt: JacPoint64,
+	ptInf: Bool,
+	p: Slice[U64],
+	n0: U64,
+	k64: I64,
+	aIsZero: Bool,
+	dst: JacPoint64,
+	sc: EcScratch64,
+) -> Bool {
+	if ptInf || FixedIsZero64(pt.y.AsSlice(), k64) {
+		return true
+	}
 	if aIsZero {
 		MontMulIntoU64(pt.x.AsSlice(), pt.x.AsSlice(), p, n0, k64, sc.a, sc.tmp)
 		MontMulIntoU64(pt.y.AsSlice(), pt.y.AsSlice(), p, n0, k64, sc.b, sc.tmp)
@@ -59,9 +70,22 @@ fun JacDoubleInto64(pt: JacPoint64, ptInf: Bool, p: Slice[U64], n0: U64, k64: I6
 }
 
 @NoGC
-fun JacAddInto64(p1: JacPoint64, p1Inf: Bool, p2: JacPoint64, p2Inf: Bool, p: Slice[U64], n0: U64, k64: I64, aIsZero: Bool, dst: JacPoint64, sc: EcScratch64) -> Bool {
+fun JacAddInto64(
+	p1: JacPoint64,
+	p1Inf: Bool,
+	p2: JacPoint64,
+	p2Inf: Bool,
+	p: Slice[U64],
+	n0: U64,
+	k64: I64,
+	aIsZero: Bool,
+	dst: JacPoint64,
+	sc: EcScratch64,
+) -> Bool {
 	if p1Inf {
-		if p2Inf { return true }
+		if p2Inf {
+			return true
+		}
 		CopyPoint64(dst, p2, k64)
 		return false
 	}
@@ -78,7 +102,9 @@ fun JacAddInto64(p1: JacPoint64, p1Inf: Bool, p2: JacPoint64, p2Inf: Bool, p: Sl
 	MontMulIntoU64(p2.y.AsSlice(), p1.z.AsSlice(), p, n0, k64, sc.s2, sc.tmp)
 	MontMulIntoU64(sc.s2.AsSlice(), sc.z1z1.AsSlice(), p, n0, k64, sc.s2, sc.tmp)
 	if FixedEq64(sc.u1.AsSlice(), sc.u2.AsSlice(), k64) {
-		if !FixedEq64(sc.s1.AsSlice(), sc.s2.AsSlice(), k64) { return true }
+		if !FixedEq64(sc.s1.AsSlice(), sc.s2.AsSlice(), k64) {
+			return true
+		}
 		return JacDoubleInto64(p1, false, p, n0, k64, aIsZero, dst, sc)
 	}
 	FpSubIntoU64(sc.u2.AsSlice(), sc.u1.AsSlice(), p, k64, sc.a)

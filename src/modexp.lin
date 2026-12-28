@@ -75,8 +75,12 @@ fun FixedCmp(a: Slice[U32], b: Slice[U32], k: I64) -> I64 {
 	for i >= 0 {
 		let av = a[i]
 		let bv = b[i]
-		if av < bv { return -1 }
-		if av > bv { return 1 }
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
 		i -= 1
 	}
 	0
@@ -222,10 +226,22 @@ fun MontFromInto(a: Slice[U32], m: Slice[U32], n0Inv: U32, k: I64, dst: List[U32
 /// Computes `base^exp mod ctx.m` using left-to-right binary exponentiation
 /// (fast for small-weight public exponents like `65537`: only 17 Montgomery muls).
 /// Assumes `base < ctx.m`. Uses the Base-2^64 `U128` CIOS path for even `k >= 2`.
-fun MontModPowBinary(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], n0Inv: U32, k: I64) -> List[U32] {
+fun MontModPowBinary(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	n0Inv: U32,
+	k: I64,
+) -> List[U32] {
 	let expBits = BigBitLen(exp)
-	if expBits == 0 { return BigFromU64(1u64) }
-	if k >= 2 && k % 2 == 0 { return MontModPowBinaryU64(base, exp, m, r2, one, k) }
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
+	if k >= 2 && k % 2 == 0 {
+		return MontModPowBinaryU64(base, exp, m, r2, one, k)
+	}
 	let tmp = ZeroLimbs(k + 2)
 	let bIn = ZeroLimbs(k)
 	CopyFixed(bIn, base, k)
@@ -252,11 +268,25 @@ fun MontModPowBinary(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice
 /// Computes `base^exp mod m` using a 4-bit fixed window (16 precomputed entries)
 /// for fast private-key CRT and Fermat field/scalar inversions.
 /// Uses the Base-2^64 `U128` CIOS path for even `k >= 2`.
-fun MontModPowWindow(base: Slice[U32], exp: Slice[U32], m: Slice[U32], r2: Slice[U32], one: Slice[U32], n0Inv: U32, k: I64) -> List[U32] {
+fun MontModPowWindow(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	n0Inv: U32,
+	k: I64,
+) -> List[U32] {
 	let expBits = BigBitLen(exp)
-	if expBits == 0 { return BigFromU64(1u64) }
-	if expBits <= 32 { return MontModPowBinary(base, exp, m, r2, one, n0Inv, k) }
-	if k >= 2 && k % 2 == 0 { return MontModPowWindowU64(base, exp, m, r2, one, k) }
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
+	if expBits <= 32 {
+		return MontModPowBinary(base, exp, m, r2, one, n0Inv, k)
+	}
+	if k >= 2 && k % 2 == 0 {
+		return MontModPowWindowU64(base, exp, m, r2, one, k)
+	}
 	let tmp = ZeroLimbs(k + 2)
 	let bIn = ZeroLimbs(k)
 	CopyFixed(bIn, base, k)
@@ -354,8 +384,12 @@ fun CopyU32ToU64Fixed(dst: List[U64], src: Slice[U32], k64: I64) {
 	for i < k64 {
 		let idx = i * 2
 		let lo: U64 = if idx < sn { src[idx] as U64 } else { 0u64 }
-		let hi: U64 = if idx + 1 < sn { src[idx + 1] as U64 } else { 0u64 }
-		dst.Set(i, lo | hi << 32)
+		let hi: U64 = if idx + 1 < sn {
+			src[idx + 1] as U64
+		} else {
+			0u64
+		}
+		dst.Set(i, lo | (hi << 32))
 		i += 1
 	}
 }
@@ -396,7 +430,9 @@ fun CopyFixed64(dst: List[U64], src: Slice[U64], k64: I64) {
 fun FixedIsZero64(a: Slice[U64], k64: I64) -> Bool {
 	var i: I64 = 0
 	for i < k64 {
-		if a[i] != 0u64 { return false }
+		if a[i] != 0u64 {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -407,7 +443,9 @@ fun FixedIsZero64(a: Slice[U64], k64: I64) -> Bool {
 fun FixedEq64(a: Slice[U64], b: Slice[U64], k64: I64) -> Bool {
 	var i: I64 = 0
 	for i < k64 {
-		if a[i] != b[i] { return false }
+		if a[i] != b[i] {
+			return false
+		}
 		i += 1
 	}
 	true
@@ -433,7 +471,11 @@ fun FpAddIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], k64: I64, dst: Lis
 		borrow = nextBorrow
 		j += 1
 	}
-	let keepSub: U64 = if carry != 0u64 || borrow == 0u64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+	let keepSub: U64 = if carry != 0u64 || borrow == 0u64 {
+		0xFFFFFFFFFFFFFFFFu64
+	} else {
+		0u64
+	}
 	var borrow2: U64 = 0u64
 	var s2: I64 = 0
 	for s2 < k64 {
@@ -442,7 +484,7 @@ fun FpAddIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], k64: I64, dst: Lis
 		let sub = m[s2] as U128 + borrow2 as U128
 		let diff = (av - sub).Low()
 		borrow2 = if av < sub { 1u64 } else { 0u64 }
-		dst.Set(s2, diff & keepSub | tv & ~keepSub)
+		dst.Set(s2, (diff & keepSub) | (tv & ~keepSub))
 		s2 += 1
 	}
 }
@@ -459,7 +501,11 @@ fun FpSubIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], k64: I64, dst: Lis
 		borrow = if av < sub { 1u64 } else { 0u64 }
 		i += 1
 	}
-	let mask: U64 = if borrow != 0u64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+	let mask: U64 = if borrow != 0u64 {
+		0xFFFFFFFFFFFFFFFFu64
+	} else {
+		0u64
+	}
 	var carry: U64 = 0u64
 	var j: I64 = 0
 	for j < k64 {
@@ -522,11 +568,15 @@ fun MontMulIntoU64(a: Slice[U64], b: Slice[U64], m: Slice[U64], n0Inv: U64, k64:
 		borrow = if tv < sub { 1u64 } else { 0u64 }
 		s += 1
 	}
-	let keepSub: U64 = if tmp[k64] != 0u64 || borrow == 0u64 { 0xFFFFFFFFFFFFFFFFu64 } else { 0u64 }
+	let keepSub: U64 = if tmp[k64] != 0u64 || borrow == 0u64 {
+		0xFFFFFFFFFFFFFFFFu64
+	} else {
+		0u64
+	}
 	let keepTmp = ~keepSub
 	var c: I64 = 0
 	for c < k64 {
-		dst.Set(c, dst[c] & keepSub | tmp[c] & keepTmp)
+		dst.Set(c, (dst[c] & keepSub) | (tmp[c] & keepTmp))
 		c += 1
 	}
 }
