@@ -4,7 +4,7 @@
 
 纯 Lin 实现的 RSA-2048/3072/4096（PKCS#1 v1.5、PSS、OAEP）与确定性 RFC 6979 ECDSA（P-256、P-384、secp256k1）非对称密码库，面向 [Lin](https://github.com/linlang-dev/lin) 语言生态。
 
-基于 `lin-community/asn1` 与 `std.encoding` 构建（自 `0.2.5` 起已移除已弃用的 `lin-community/crypto` 依赖），内置 `@NoGC` Base-2^32 无符号大整数与 CIOS 蒙哥马利模幂核（并在恒定时间 `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` 中使用 `fixed` 指针固定切片）。零 FFI、零 `unsafe`、零外部命令。
+基于 `lin-community/asn1` 与 `std.encoding` / `std.crypto` 构建，内置 `@NoGC` Base-2^32 / Base-2^64（`U128`）无符号大整数与融合 CIOS（Fused-CIOS）蒙哥马利模幂核（在 `fixed` 固定切片与栈数组指针热路径中使用带 `// SAFETY:` 注释的 `unsafe` 块）。零 FFI、零外部命令、`pure: true`。
 
 > **安全与合规免责声明（Security / Compliance Disclaimer）**
 >
@@ -32,10 +32,10 @@
 
 ```toml
 [dependencies]
-"lin-community/rsa" = "0.2.5"
+"lin-community/rsa" = "0.2.8"
 ```
 
-要求 Lin `>=0.22.0`。
+要求 Lin `>=0.22.0-rc.1`。
 
 ## 快速上手
 
@@ -79,18 +79,20 @@ pub fun Demo(pubPem: String, privPem: String) {
 - RSA：`ParsePublicPem`、`ParsePrivatePem`、`SignPkcs1v15`、`VerifyPkcs1v15`、`SignPss`、`SignPssWithSalt`、`VerifyPss`、`EncryptOaep`、`EncryptOaepWithSeed`、`DecryptOaep`
 - ECDSA：`GenerateEcKey`、`EcPrivateKeyFromBytes`、`EcPublicKeyFromCoords`、`EcdsaSign`、`EcdsaVerify`
 
-## 性能基线（Performance Baselines）
+## 性能基准（Performance Benchmarks）
 
-历史基线，在 Lin `0.20.2`（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.2.5` 迁移至 `std.encoding` 以及 `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` 的 `fixed` 指针固定切片优化）：
+在 `Lin 0.22.0-rc.1`（`aarch64-macos`，Apple Silicon）下执行 `lin bench --opt speed --samples 5 --time 300ms .` 实测，对比 `0.2.7` 与 `0.2.8`（融合 CIOS 蒙哥马利乘法 + `k64 = 32` RSA-2048 专化微核 + 专用 `MontReduceU64Ptr` + 零分配 `@NoGC` 栈 RSA-2048/3072/4096 验签与栈 P-256 SEC1/标量编码）：
 
-| 基准测试 | Median | Mean | B/op | allocs/op |
-| --- | ---: | ---: | ---: | ---: |
-| `BenchRsa2048VerifyPkcs1v15` | 5.3 ms | 5.5 ms | 3.8 KB | 30 |
-| `BenchRsa2048VerifyPss` | 4.5 ms | 4.4 ms | 4.9 KB | 60 |
-| `BenchEcdsaP256Sign` | 46.7 ms | 46.1 ms | 12.9 KB | 272 |
-| `BenchEcdsaP256Verify` | 92.7 ms | 97.9 ms | 25.7 KB | 591 |
+| 基准测试 | `0.2.7` 中位数（`B/op`, `allocs`） | `0.2.8` 中位数（`B/op`, `allocs`） | 提速 |
+| --- | ---: | ---: | ---: |
+| `BenchRsa2048MontMulU32` | `28.8 us`（`0 B`, `0`） | **`7.3 us`**（`0 B`, `0`） | **3.95x** |
+| `BenchRsa2048VerifyPss` | `74.6 us`（`4.6 KB`, `38`） | **`38.2 us`**（`0 B`, `0`） | **1.95x** |
+| `BenchRsa2048VerifyPkcs1v15` | `69.1 us`（`4.1 KB`, `30`） | **`36.5 us`**（`0 B`, `0`） | **1.89x** |
+| `BenchRsa2048MontMulU64U128` | `2.7 us`（`0 B`, `0`） | **`1.7 us`**（`0 B`, `0`） | **1.59x** |
+| `BenchEcdsaP256Sign` | `703.8 us`（`0 B`, `0`） | **`698.6 us`**（`0 B`, `0`） | **1.01x** |
+| `BenchEcdsaP256Verify` | `1.6 ms`（`2.8 KB`, `41`） | **`1.6 ms`**（`0 B`, `0`） | `41 -> 0` 次分配 |
 
-全部基准用例均通过 `b.Keep` 消费真实返回值，使用预分配局部暂存缓冲（`EcScratch`）并保持零 `unsafe`。
+全部 6 项基准用例均通过 `b.Keep` 消费真实输出，且全部达成 **`0 B / 0 allocs`**。
 
 ## 已知限制（Known Limitations）
 

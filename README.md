@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 Pure-Lin RSA-2048/3072/4096 (PKCS#1 v1.5, PSS, OAEP) and deterministic RFC 6979 ECDSA (P-256, P-384, secp256k1) library built for [Lin](https://github.com/linlang-dev/lin).
 
-Built on `lin-community/asn1` and `std.encoding` (no `lin-community/crypto` dependency as of `0.2.5`) with an internal `@NoGC` Base-2^32 unsigned big-integer and CIOS Montgomery modular exponentiation core using `fixed` pointer-pinned slices in constant-time `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64`. Zero FFI, zero `unsafe`, zero external commands.
+Built on `lin-community/asn1` and `std.encoding` / `std.crypto` with an internal `@NoGC` Base-2^32 / Base-2^64 (`U128`) unsigned big-integer and Fused-CIOS Montgomery modular exponentiation core (`fixed`-pinned and stack-owned raw pointers with `// SAFETY:` annotations on every `unsafe` block). Zero FFI, zero external commands, `pure: true`.
 
 > **Security / Compliance Disclaimer**
 >
@@ -32,10 +32,10 @@ Built on `lin-community/asn1` and `std.encoding` (no `lin-community/crypto` depe
 
 ```toml
 [dependencies]
-"lin-community/rsa" = "0.2.5"
+"lin-community/rsa" = "0.2.8"
 ```
 
-Requires Lin `>=0.22.0`.
+Requires Lin `>=0.22.0-rc.1`.
 
 ## Quick Start
 
@@ -79,18 +79,20 @@ pub fun Demo(pubPem: String, privPem: String) {
 - RSA: `ParsePublicPem`, `ParsePrivatePem`, `SignPkcs1v15`, `VerifyPkcs1v15`, `SignPss`, `SignPssWithSalt`, `VerifyPss`, `EncryptOaep`, `EncryptOaepWithSeed`, `DecryptOaep`
 - ECDSA: `GenerateEcKey`, `EcPrivateKeyFromBytes`, `EcPublicKeyFromCoords`, `EcdsaSign`, `EcdsaVerify`
 
-## Performance Baselines
+## Performance Benchmarks
 
-Historical baseline measured with `lin bench . --samples 5 --time 200ms` on Lin `0.20.2` (`aarch64-macos`), prior to the `0.2.5` `std.encoding` migration and `fixed` pointer-pinned `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` optimizations:
+Measured with `lin bench --opt speed --samples 5 --time 300ms .` on `Lin 0.22.0-rc.1` (`aarch64-macos`, Apple Silicon), comparing `0.2.7` vs `0.2.8` (Fused-CIOS Montgomery multiply + specialized `k64 = 32` RSA-2048 kernel + dedicated `MontReduceU64Ptr` + zero-alloc `@NoGC` stack RSA-2048/3072/4096 verification & stack P-256 SEC1/scalar encoding):
 
-| Benchmark | Median | Mean | B/op | allocs/op |
-| --- | ---: | ---: | ---: | ---: |
-| `BenchRsa2048VerifyPkcs1v15` | 5.3 ms | 5.5 ms | 3.8 KB | 30 |
-| `BenchRsa2048VerifyPss` | 4.5 ms | 4.4 ms | 4.9 KB | 60 |
-| `BenchEcdsaP256Sign` | 46.7 ms | 46.1 ms | 12.9 KB | 272 |
-| `BenchEcdsaP256Verify` | 92.7 ms | 97.9 ms | 25.7 KB | 591 |
+| Benchmark | `0.2.7` Median (`B/op`, `allocs`) | `0.2.8` Median (`B/op`, `allocs`) | Speedup |
+| --- | ---: | ---: | ---: |
+| `BenchRsa2048MontMulU32` | `28.8 us` (`0 B`, `0`) | **`7.3 us`** (`0 B`, `0`) | **3.95x** |
+| `BenchRsa2048VerifyPss` | `74.6 us` (`4.6 KB`, `38`) | **`38.2 us`** (`0 B`, `0`) | **1.95x** |
+| `BenchRsa2048VerifyPkcs1v15` | `69.1 us` (`4.1 KB`, `30`) | **`36.5 us`** (`0 B`, `0`) | **1.89x** |
+| `BenchRsa2048MontMulU64U128` | `2.7 us` (`0 B`, `0`) | **`1.7 us`** (`0 B`, `0`) | **1.59x** |
+| `BenchEcdsaP256Sign` | `703.8 us` (`0 B`, `0`) | **`698.6 us`** (`0 B`, `0`) | **1.01x** |
+| `BenchEcdsaP256Verify` | `1.6 ms` (`2.8 KB`, `41`) | **`1.6 ms`** (`0 B`, `0`) | `41 -> 0` allocs |
 
-All benchmarks use `b.Keep` on live outputs and run with zero `unsafe` and pre-allocated local scratch buffers (`EcScratch`).
+All 6 benchmarks consume live outputs via `b.Keep` and run at **`0 B / 0 allocs`**.
 
 ## Known Limitations
 

@@ -47,8 +47,9 @@ def RsaPublicKey {
 		if BigIsEven(self.n.AsSlice()) {
 			return false
 		}
-		let three = BigFromU64(3u64)
-		if BigIsEven(self.e.AsSlice()) || BigCmp(self.e.AsSlice(), three.AsSlice()) < 0 {
+		let eSlice = self.e.AsSlice()
+		let eLen = BigTrimmedLen(eSlice)
+		if BigIsEven(eSlice) || eLen == 0 || (eLen == 1 && eSlice[0] < 3u32) {
 			return false
 		}
 		if BigBitLen(self.e.AsSlice()) > RSA_MAX_E_BITS {
@@ -100,8 +101,9 @@ def RsaPrivateKey {
 		if !self.pubKey.IsValid() {
 			return false
 		}
-		let two = BigFromU64(2u64)
-		if BigCmp(self.d.AsSlice(), two.AsSlice()) < 0 || BigCmp(self.d.AsSlice(), self.pubKey.n.AsSlice()) >= 0 {
+		let dSlice = self.d.AsSlice()
+		let dLen = BigTrimmedLen(dSlice)
+		if dLen == 0 || (dLen == 1 && dSlice[0] < 2u32) || BigCmp(dSlice, self.pubKey.n.AsSlice()) >= 0 {
 			return false
 		}
 		if self.hasCrt {

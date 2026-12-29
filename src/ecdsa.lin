@@ -100,9 +100,12 @@ pub fun EcPrivateKeyFromBytes(curve: EcCurve, dBytes: Slice[U8]) -> EcPrivateKey
 		return .Err(RsaError.New(.InvalidKey, "EC private scalar must satisfy 1 <= d < n"))
 	}
 	if curve == .P256 {
-		let priv32 = try BigToBeBytesFixed(d.AsSlice(), 32)
+		var priv32: Array[U8, 32] = Array.Zero()
+		if !EncodeLimbs32BeArr32(d.AsSlice(), var priv32) {
+			return .Err(RsaError.New(.InvalidKey, "EC private scalar length out of range"))
+		}
 		let pubRes = crypto.EcdsaP256PublicKey(priv32.AsSlice())
-		ZeroizeBytes(priv32)
+		crypto.Zeroize(priv32.AsSlice())
 		let pubUncompressed = match pubRes {
 			.Ok(b) => b
 			.Err(e) => return .Err(RsaError.New(.InvalidKey, e.ToString()))
@@ -226,9 +229,12 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 		return .Err(RsaError.New(.InvalidKey, "EC private scalar out of range"))
 	}
 	if priv.curve == .P256 {
-		let priv32 = try BigToBeBytesFixed(priv.d.AsSlice(), 32)
+		var priv32: Array[U8, 32] = Array.Zero()
+		if !EncodeLimbs32BeArr32(priv.d.AsSlice(), var priv32) {
+			return .Err(RsaError.New(.InvalidKey, "EC private scalar out of range"))
+		}
 		let sigRes = crypto.EcdsaP256SignSha256(priv32.AsSlice(), msg)
-		ZeroizeBytes(priv32)
+		crypto.Zeroize(priv32.AsSlice())
 		match sigRes {
 			.Ok(der) => return .Ok(der)
 			.Err(e) => return .Err(RsaError.New(.Crypto, e.ToString()))
@@ -338,6 +344,65 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 	.Err(RsaError.New(.Crypto, "RFC 6979 nonce generation exhausted retry budget"))
 }
 
+/// Zero-alloc big-endian encode of a `<= 32`-byte U32 limb slice into stack `Array[U8, 32]`.
+@NoGC
+fun EncodeLimbs32BeArr32(a: Slice[U32], var dst: Array[U8, 32]) -> Bool {
+	if BigBitLen(a) > 256 {
+		return false
+	}
+	var z: I64 = 0
+	for z < 32 {
+		dst[z] = 0u8
+		z += 1
+	}
+	let n = a.Len()
+	var pos: I64 = 32
+	var li: I64 = 0
+	for li < n && pos > 0 {
+		let w = a[li]
+		dst[pos - 1] = (w & 0xFFu32) as U8
+		dst[pos - 2] = ((w >> 8) & 0xFFu32) as U8
+		dst[pos - 3] = ((w >> 16) & 0xFFu32) as U8
+		dst[pos - 4] = ((w >> 24) & 0xFFu32) as U8
+		pos -= 4
+		li += 1
+	}
+	true
+}
+
+/// Zero-alloc big-endian encode of a `<= 32`-byte U32 limb slice into `dst[off..off+32]`.
+@NoGC
+fun EncodeLimbs32BeInto(a: Slice[U32], var dst: Array[U8, 65], off: I64) -> Bool {
+	if BigBitLen(a) > 256 {
+		return false
+	}
+	var z: I64 = 0
+	for z < 32 {
+		dst[off + z] = 0u8
+		z += 1
+	}
+	let n = a.Len()
+	var pos = off + 32
+	var li: I64 = 0
+	for li < n && pos > off {
+		let w = a[li]
+		dst[pos - 1] = (w & 0xFFu32) as U8
+		dst[pos - 2] = ((w >> 8) & 0xFFu32) as U8
+		dst[pos - 3] = ((w >> 16) & 0xFFu32) as U8
+		dst[pos - 4] = ((w >> 24) & 0xFFu32) as U8
+		pos -= 4
+		li += 1
+	}
+	true
+}
+
+/// Zero-alloc encoding of a P-256 `EcPublicKey` as uncompressed SEC1 `0x04 || X || Y` on the stack.
+@NoGC
+fun EncodeEcPubP256Stack(pubKey: EcPublicKey, var out: Array[U8, 65]) -> Bool {
+	out[0] = 0x04u8
+	EncodeLimbs32BeInto(pubKey.x.AsSlice(), var out, 1) && EncodeLimbs32BeInto(pubKey.y.AsSlice(), var out, 33)
+}
+
 /// Verifies an ECDSA signature against a pre-hashed `digest` and raw big-endian `(rBytes, sBytes)`.
 ///
 /// For NIST P-256 (`EcCurve.P256`), delegates directly to `std.crypto.EcdsaP256VerifyRaw`
@@ -347,7 +412,10 @@ pub fun EcdsaVerifyRaw(pubKey: EcPublicKey, digest: Slice[U8], rBytes: Slice[U8]
 		return false
 	}
 	if pubKey.curve == .P256 {
-		let pubUncompressed = pubKey.UncompressedBytes()
+		var pubUncompressed: Array[U8, 65] = Array.Zero()
+		if !EncodeEcPubP256Stack(pubKey, var pubUncompressed) {
+			return false
+		}
 		return crypto.EcdsaP256VerifyRaw(pubUncompressed.AsSlice(), digest, rBytes, sBytes)
 	}
 	let cp = GetEcParams(pubKey.curve)
@@ -391,7 +459,10 @@ pub fun EcdsaVerifyRaw(pubKey: EcPublicKey, digest: Slice[U8], rBytes: Slice[U8]
 /// Rejects invalid curve points, trailing bytes, non-canonical DER integers, and out-of-range `(r, s)`.
 pub fun EcdsaVerify(pubKey: EcPublicKey, msg: Slice[U8], derSig: Slice[U8]) -> Bool {
 	if pubKey.curve == .P256 {
-		let pubUncompressed = pubKey.UncompressedBytes()
+		var pubUncompressed: Array[U8, 65] = Array.Zero()
+		if !EncodeEcPubP256Stack(pubKey, var pubUncompressed) {
+			return false
+		}
 		return crypto.EcdsaP256VerifySha256(pubUncompressed.AsSlice(), msg, derSig)
 	}
 	let cp = GetEcParams(pubKey.curve)

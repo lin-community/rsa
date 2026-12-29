@@ -1,3 +1,187 @@
+//! Base-2^64 `U128` Montgomery exponentiation with zero-alloc stack fast paths for RSA-2048/3072/4096.
+
+import core.mem
+
+/// Volatile zeroization of a raw `U64` stack buffer.
+@NoGC
+// SAFETY: caller guarantees `p` points to at least `n` valid writable `U64` elements.
+unsafe fun ZeroizeU64Ptr(p: *U64, n: I64) {
+	// SAFETY: loop guard ensures `0 <= i < n` within caller-guaranteed bounds.
+	unsafe {
+		var i: I64 = 0
+		for i < n {
+			mem.VolatileWrite[U64](p + i, 0u64)
+			i += 1
+		}
+	}
+}
+
+/// Zero-alloc big-endian byte decode into stack `Array[U64, 64]` (little-endian `U64` limbs).
+@NoGC
+fun DecodeBeBytesIntoU64Arr(raw: Slice[U8], var dst: Array[U64, 64], k64: I64) {
+	var z: I64 = 0
+	for z < k64 {
+		dst[z] = 0u64
+		z += 1
+	}
+	let n = raw.Len()
+	var end = n
+	var li: I64 = 0
+	for end > 0 && li < k64 {
+		var word: U64 = 0u64
+		var shift: U64 = 0u64
+		var c: I64 = 0
+		for c < 8 && end > 0 {
+			end -= 1
+			word = word | ((raw[end] as U64) << shift)
+			shift = shift + 8u64
+			c += 1
+		}
+		dst[li] = word
+		li += 1
+	}
+}
+
+/// Zero-alloc fixed-width big-endian encode from `src[0..k64]` into `out[0..outLen]`.
+@NoGC
+fun EncodeU64ArrToBeBytesFixed(src: Array[U64, 64], k64: I64, var out: Array[U8, 512], outLen: I64) -> Bool {
+	var i: I64 = 0
+	for i < outLen {
+		out[i] = 0u8
+		i += 1
+	}
+	var pos = outLen
+	var li: I64 = 0
+	for li < k64 && pos > 0 {
+		let w = src[li]
+		var s: U64 = 0u64
+		var c: I64 = 0
+		for c < 8 && pos > 0 {
+			pos -= 1
+			out[pos] = ((w >> s) & 0xFFu64) as U8
+			s = s + 8u64
+			c += 1
+		}
+		li += 1
+	}
+	// Check no non-zero bytes overflowed beyond `outLen`.
+	if pos == 0 {
+		let remBits = outLen * 8
+		var bi = remBits / 64
+		let bitOff = (remBits % 64) as U64
+		if bi < k64 && bitOff != 0u64 {
+			if (src[bi] >> bitOff) != 0u64 {
+				return false
+			}
+			bi += 1
+		}
+		for bi < k64 {
+			if src[bi] != 0u64 {
+				return false
+			}
+			bi += 1
+		}
+	}
+	true
+}
+
+/// Converts `U32` limb slice into stack `Array[U64, 64]` (first `k64` limbs).
+@NoGC
+fun CopyU32SliceToU64Arr(src: Slice[U32], var dst: Array[U64, 64], k64: I64) {
+	let sn = src.Len()
+	var i: I64 = 0
+	for i < k64 {
+		let idx = i * 2
+		let lo: U64 = if idx < sn { src[idx] as U64 } else { 0u64 }
+		let hi: U64 = if idx + 1 < sn {
+			src[idx + 1] as U64
+		} else {
+			0u64
+		}
+		dst[i] = lo | (hi << 32)
+		i += 1
+	}
+}
+
+/// Zero-alloc fixed-width comparison of `a[0..k64]` vs `b[0..k64]`.
+@NoGC
+fun CmpU64Arr(a: Array[U64, 64], b: Array[U64, 64], k64: I64) -> I64 {
+	var i = k64 - 1
+	for i >= 0 {
+		let av = a[i]
+		let bv = b[i]
+		if av < bv {
+			return -1
+		}
+		if av > bv {
+			return 1
+		}
+		i -= 1
+	}
+	0
+}
+
+/// Zero-alloc `@NoGC` RSA public operation `sig^e mod n` directly from big-endian `sig`
+/// into stack buffer `emOut[0..pubKey.byteLen]` for even `mont.k <= 128` (RSA-2048/3072/4096).
+/// Returns `false` if `sig >= n` or if the key requires the general heap fallback.
+@NoGC
+fun RsaPublicPowBytesIntoStack(pubKey: RsaPublicKey, sig: Slice[U8], var emOut: Array[U8, 512]) -> Bool {
+	let k = pubKey.mont.k
+	let byteLen = pubKey.byteLen
+	if k < 2 || k % 2 != 0 || k > 128 || byteLen > 512 || sig.Len() != byteLen {
+		return false
+	}
+	let expSlice = pubKey.e.AsSlice()
+	let expBits = BigBitLen(expSlice)
+	if expBits == 0 {
+		return false
+	}
+	let k64 = k / 2
+	var m64: Array[U64, 64] = Array.Zero()
+	var r264: Array[U64, 64] = Array.Zero()
+	var bIn64: Array[U64, 64] = Array.Zero()
+	let bMont: Array[U64, 64] = Array.Zero()
+	let acc: Array[U64, 64] = Array.Zero()
+	let out: Array[U64, 64] = Array.Zero()
+	let tmp: Array[U64, 66] = Array.Zero()
+
+	CopyU32SliceToU64Arr(pubKey.mont.m.AsSlice(), var m64, k64)
+	DecodeBeBytesIntoU64Arr(sig, var bIn64, k64)
+	if CmpU64Arr(bIn64, m64, k64) >= 0 {
+		return false
+	}
+	CopyU32SliceToU64Arr(pubKey.mont.r2.AsSlice(), var r264, k64)
+	let n0Inv64 = MontN0Inv64(m64[0])
+
+	// SAFETY: all stack arrays have length 64 (or 66 for `tmp`) and `1 <= k64 <= 64`.
+	unsafe {
+		let mp = m64.AsPtr()
+		let r2p = r264.AsPtr()
+		let bp = bIn64.AsPtr()
+		let bmp = bMont.AsPtr()
+		let accp = acc.AsPtr()
+		let outp = out.AsPtr()
+		let tp = tmp.AsPtr()
+		MontMulU64Ptr(bp, r2p, mp, n0Inv64, k64, bmp, tp)
+		// Bit `expBits - 1` is always 1, so initialize `acc = bMont` directly.
+		var ci: I64 = 0
+		for ci < k64 {
+			accp[ci] = bmp[ci]
+			ci += 1
+		}
+		var i = expBits - 2
+		for i >= 0 {
+			MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+			if BigBitAt(expSlice, i) {
+				MontMulU64Ptr(accp, bmp, mp, n0Inv64, k64, accp, tp)
+			}
+			i -= 1
+		}
+		MontReduceU64Ptr(accp, mp, n0Inv64, k64, outp, tp)
+	}
+	EncodeU64ArrToBeBytesFixed(out, k64, var emOut, byteLen)
+}
+
 /// Base-2^64 `U128` left-to-right binary Montgomery exponentiation (requires even `k >= 2`).
 fun MontModPowBinaryU64(
 	base: Slice[U32],
@@ -12,6 +196,54 @@ fun MontModPowBinaryU64(
 		return BigFromU64(1u64)
 	}
 	let k64 = k / 2
+	if k64 <= 64 {
+		var m64: Array[U64, 64] = Array.Zero()
+		var r264: Array[U64, 64] = Array.Zero()
+		var bIn64: Array[U64, 64] = Array.Zero()
+		let bMont: Array[U64, 64] = Array.Zero()
+		let acc: Array[U64, 64] = Array.Zero()
+		let out: Array[U64, 64] = Array.Zero()
+		let tmp: Array[U64, 66] = Array.Zero()
+		CopyU32SliceToU64Arr(m, var m64, k64)
+		CopyU32SliceToU64Arr(r2, var r264, k64)
+		CopyU32SliceToU64Arr(base, var bIn64, k64)
+		let n0Inv64 = MontN0Inv64(m64[0])
+		// SAFETY: all stack arrays have length 64 (or 66 for `tmp`) and `1 <= k64 <= 64`.
+		unsafe {
+			let mp = m64.AsPtr()
+			let r2p = r264.AsPtr()
+			let bp = bIn64.AsPtr()
+			let bmp = bMont.AsPtr()
+			let accp = acc.AsPtr()
+			let outp = out.AsPtr()
+			let tp = tmp.AsPtr()
+			MontMulU64Ptr(bp, r2p, mp, n0Inv64, k64, bmp, tp)
+			var ci: I64 = 0
+			for ci < k64 {
+				accp[ci] = bmp[ci]
+				ci += 1
+			}
+			var i = expBits - 2
+			for i >= 0 {
+				MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+				if BigBitAt(exp, i) {
+					MontMulU64Ptr(accp, bmp, mp, n0Inv64, k64, accp, tp)
+				}
+				i -= 1
+			}
+			MontReduceU64Ptr(accp, mp, n0Inv64, k64, outp, tp)
+		}
+		let res = Limbs64To32Trimmed(out.AsSlice(), k64)
+		// SAFETY: all stack arrays are valid writable buffers of size `k64` / `k64 + 2`.
+		unsafe {
+			ZeroizeU64Ptr(acc.AsPtr(), k64)
+			ZeroizeU64Ptr(bIn64.AsPtr(), k64)
+			ZeroizeU64Ptr(bMont.AsPtr(), k64)
+			ZeroizeU64Ptr(tmp.AsPtr(), k64 + 2)
+			ZeroizeU64Ptr(out.AsPtr(), k64)
+		}
+		return res
+	}
 	let m64 = Limbs32To64Fixed(m, k64)
 	let r264 = Limbs32To64Fixed(r2, k64)
 	let one64 = Limbs32To64Fixed(one, k64)
@@ -87,6 +319,9 @@ fun MontModPowWindowU64(
 
 	let acc = ZeroLimbs64(k64)
 	CopyFixed64(acc, one64.AsSlice(), k64)
+	let accS = acc.AsSlice()
+	let mS = m64.AsSlice()
+	let tmpS = tmp.AsSlice()
 	let numWindows = (expBits + 3) / 4
 	var wi = numWindows - 1
 	for wi >= 0 {
@@ -105,10 +340,22 @@ fun MontModPowWindowU64(
 			nib = nib | 8
 		}
 		if wi < numWindows - 1 {
-			MontMulIntoU64(acc.AsSlice(), acc.AsSlice(), m64.AsSlice(), n0Inv64, k64, acc, tmp)
-			MontMulIntoU64(acc.AsSlice(), acc.AsSlice(), m64.AsSlice(), n0Inv64, k64, acc, tmp)
-			MontMulIntoU64(acc.AsSlice(), acc.AsSlice(), m64.AsSlice(), n0Inv64, k64, acc, tmp)
-			MontMulIntoU64(acc.AsSlice(), acc.AsSlice(), m64.AsSlice(), n0Inv64, k64, acc, tmp)
+			fixed (accS) {
+				fixed (mS) {
+					fixed (tmpS) {
+						// SAFETY: slices are pinned by `fixed`; `accS, mS` have length `k64` and `tmpS` has `k64+2`.
+						unsafe {
+							let accp = accS.AsPtr()
+							let mp = mS.AsPtr()
+							let tp = tmpS.AsPtr()
+							MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+							MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+							MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+							MontMulU64Ptr(accp, accp, mp, n0Inv64, k64, accp, tp)
+						}
+					}
+				}
+			}
 		}
 		if nib != 0 {
 			let entry = table[nib]
@@ -116,10 +363,20 @@ fun MontModPowWindowU64(
 		}
 		wi -= 1
 	}
-	let onePlain = ZeroLimbs64(k64)
-	onePlain.Set(0, 1u64)
 	let out = ZeroLimbs64(k64)
-	MontMulIntoU64(acc.AsSlice(), onePlain.AsSlice(), m64.AsSlice(), n0Inv64, k64, out, tmp)
+	let outS = out.AsSlice()
+	fixed (accS) {
+		fixed (mS) {
+			fixed (outS) {
+				fixed (tmpS) {
+					// SAFETY: all four slices are pinned by `fixed`; lengths are `k64` and `k64 + 2`.
+					unsafe {
+						MontReduceU64Ptr(accS.AsPtr(), mS.AsPtr(), n0Inv64, k64, outS.AsPtr(), tmpS.AsPtr())
+					}
+				}
+			}
+		}
+	}
 	let res = Limbs64To32Trimmed(out.AsSlice(), k64)
 	var zi: I64 = 0
 	for zi < table.Len() {

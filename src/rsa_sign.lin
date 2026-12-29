@@ -70,6 +70,43 @@ pub fun VerifyPkcs1v15(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: 
 	if sig.Len() != k {
 		return false
 	}
+	if pubKey.mont.k >= 2 && pubKey.mont.k % 2 == 0 && pubKey.mont.k <= 128 && k <= 512 {
+		var em: Array[U8, 512] = Array.Zero()
+		if !RsaPublicPowBytesIntoStack(pubKey, sig, var em) {
+			return false
+		}
+		let prefix = DigestInfoPrefix(alg)
+		var digest: Array[U8, 64] = Array.Zero()
+		let dLen = HashIntoStack(alg, msg, var digest)
+		let tLen = prefix.Len() + dLen
+		if k < tLen + 11 {
+			return false
+		}
+		var expected: Array[U8, 512] = Array.Zero()
+		expected[0] = 0x00u8
+		expected[1] = 0x01u8
+		let psLen = k - tLen - 3
+		var i: I64 = 0
+		for i < psLen {
+			expected[2 + i] = 0xFFu8
+			i += 1
+		}
+		let sepPos = 2 + psLen
+		expected[sepPos] = 0x00u8
+		let prefOff = sepPos + 1
+		var pi: I64 = 0
+		for pi < prefix.Len() {
+			expected[prefOff + pi] = prefix[pi]
+			pi += 1
+		}
+		let digOff = prefOff + prefix.Len()
+		var di: I64 = 0
+		for di < dLen {
+			expected[digOff + di] = digest[di]
+			di += 1
+		}
+		return ConstantTimeEqSlice(em.AsSlice()[0..k], expected.AsSlice()[0..k])
+	}
 	let s = BigFromBeBytes(sig)
 	if BigCmp(s.AsSlice(), pubKey.n.AsSlice()) >= 0 {
 		return false
@@ -171,15 +208,6 @@ fun VerifyPssInternal(
 	if sig.Len() != k {
 		return false
 	}
-	let s = BigFromBeBytes(sig)
-	if BigCmp(s.AsSlice(), pubKey.n.AsSlice()) >= 0 {
-		return false
-	}
-	let m = RsaPublicPow(pubKey, s.AsSlice())
-	let emFull = match BigToBeBytesFixed(m.AsSlice(), k) {
-		.Ok(b) => b
-		.Err(_) => return false
-	}
 	let emBits = pubKey.bitLen - 1
 	let emLen = (emBits + 7) / 8
 	let hLen = HashLen(alg)
@@ -188,6 +216,84 @@ fun VerifyPssInternal(
 	}
 	if expectedSaltLen >= 0 && emLen < hLen + expectedSaltLen + 2 {
 		return false
+	}
+	if pubKey.mont.k >= 2 && pubKey.mont.k % 2 == 0 && pubKey.mont.k <= 128 && k <= 512 {
+		var emFull: Array[U8, 512] = Array.Zero()
+		if !RsaPublicPowBytesIntoStack(pubKey, sig, var emFull) {
+			return false
+		}
+		let padLen = k - emLen
+		var pi: I64 = 0
+		for pi < padLen {
+			if emFull[pi] != 0u8 {
+				return false
+			}
+			pi += 1
+		}
+		let em = emFull.AsSlice()[padLen..k]
+		if em[emLen - 1] != 0xBCu8 {
+			return false
+		}
+		let dbLen = emLen - hLen - 1
+		let maskedDb = em[0..dbLen]
+		let h = em[dbLen..dbLen + hLen]
+		let unusedBits = 8 * emLen - emBits
+		let topMask: U8 = if unusedBits > 0 {
+			(0xFFu32 >> (unusedBits as U32)) as U8
+		} else {
+			0xFFu8
+		}
+		if (maskedDb[0] & (topMask ^ 0xFFu8)) != 0u8 {
+			return false
+		}
+		var db: Array[U8, 512] = Array.Zero()
+		Mgf1XorIntoStack(h, maskedDb, dbLen, alg, var db)
+		db[0] = db[0] & topMask
+		var sepIdx: I64 = -1
+		var j: I64 = 0
+		for j < dbLen {
+			let b = db[j]
+			if b != 0u8 {
+				if b != 0x01u8 {
+					return false
+				}
+				sepIdx = j
+				break
+			}
+			j += 1
+		}
+		if sepIdx < 0 {
+			return false
+		}
+		let saltLen = dbLen - (sepIdx + 1)
+		if expectedSaltLen >= 0 && saltLen != expectedSaltLen {
+			return false
+		}
+		var mHash: Array[U8, 64] = Array.Zero()
+		let mhLen = HashIntoStack(alg, msg, var mHash)
+		var mPrime: Array[U8, 640] = Array.Zero()
+		var mi: I64 = 0
+		for mi < mhLen {
+			mPrime[8 + mi] = mHash[mi]
+			mi += 1
+		}
+		var si: I64 = 0
+		for si < saltLen {
+			mPrime[8 + mhLen + si] = db[sepIdx + 1 + si]
+			si += 1
+		}
+		var hPrime: Array[U8, 64] = Array.Zero()
+		let hpLen = HashIntoStack(alg, mPrime.AsSlice()[0..8 + mhLen + saltLen], var hPrime)
+		return ConstantTimeEqSlice(h, hPrime.AsSlice()[0..hpLen])
+	}
+	let s = BigFromBeBytes(sig)
+	if BigCmp(s.AsSlice(), pubKey.n.AsSlice()) >= 0 {
+		return false
+	}
+	let m = RsaPublicPow(pubKey, s.AsSlice())
+	let emFull = match BigToBeBytesFixed(m.AsSlice(), k) {
+		.Ok(b) => b
+		.Err(_) => return false
 	}
 	let padLen = k - emLen
 	var pi: I64 = 0
