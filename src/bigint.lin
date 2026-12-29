@@ -2,6 +2,8 @@
 //!
 //! Canonical representation strips all trailing zero limbs; zero is the empty list `[]`.
 
+import core.mem
+
 /// Removes trailing zero limbs to maintain canonical representation.
 @NoGC
 fun BigTrim(a: List[U32]) {
@@ -12,14 +14,47 @@ fun BigTrim(a: List[U32]) {
 	}
 }
 
-/// Best-effort zeroization of a limb buffer.
+/// Volatile zeroization of a `U32` limb buffer using `core.mem.VolatileWrite`
+/// so the compiler cannot elide clearing sensitive key material.
 @NoGC
 fun ZeroizeLimbs(a: List[U32]) {
-	let n = a.Len()
-	var i: I64 = 0
-	for i < n {
-		a.Set(i, 0u32)
-		i += 1
+	let s = a.AsSlice()
+	let n = s.Len()
+	if n <= 0 {
+		return
+	}
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed` and `0 <= i < n == s.Len()`.
+		unsafe {
+			let p = s.AsPtr()
+			var i: I64 = 0
+			for i < n {
+				mem.VolatileWrite[U32](p + i, 0u32)
+				i += 1
+			}
+		}
+	}
+}
+
+/// Volatile zeroization of a `U64` limb buffer using `core.mem.VolatileWrite`
+/// so the compiler cannot elide clearing sensitive key material.
+@NoGC
+fun ZeroizeLimbs64(a: List[U64]) {
+	let s = a.AsSlice()
+	let n = s.Len()
+	if n <= 0 {
+		return
+	}
+	fixed (s) {
+		// SAFETY: `s` is pinned by `fixed` and `0 <= i < n == s.Len()`.
+		unsafe {
+			let p = s.AsPtr()
+			var i: I64 = 0
+			for i < n {
+				mem.VolatileWrite[U64](p + i, 0u64)
+				i += 1
+			}
+		}
 	}
 }
 

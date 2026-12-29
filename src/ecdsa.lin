@@ -68,6 +68,11 @@ def EcPrivateKey {
 			.Err(_) => []
 		}
 	}
+
+	/// Securely overwrites the private scalar `d` with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeLimbs(self.d)
+	}
 }
 
 /// Constructs and validates an `EcPublicKey` from big-endian affine coordinates `(x, y)`.
@@ -290,12 +295,21 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 					let s = ScalarMulModN(kInv.AsSlice(), sum.AsSlice(), cp)
 					ZeroizeLimbs(kCand)
 					ZeroizeLimbs(kInv)
-					ZeroizeBytes(key)
-					ZeroizeBytes(val)
-					ZeroizeBytes(xOct)
+					ZeroizeLimbs(rd)
+					ZeroizeLimbs(zFixed)
+					ZeroizeLimbs(rdFixed)
+					ZeroizeLimbs(sum)
 					ZeroizeBytes(tBuf)
 					if !BigIsZero(s.AsSlice()) {
-						return .Ok(EncodeEcdsaDer(r.AsSlice(), s.AsSlice()))
+						let der = EncodeEcdsaDer(r.AsSlice(), s.AsSlice())
+						ZeroizeBytes(key)
+						ZeroizeBytes(val)
+						ZeroizeBytes(xOct)
+						ZeroizeBytes(hOct)
+						ZeroizeBytes(buf)
+						ZeroizeBytes(vInit)
+						ZeroizeBytes(kInit)
+						return .Ok(der)
 					}
 				}
 			}
@@ -304,8 +318,12 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 		buf.Clear()
 		AppendBytes(buf, val.AsSlice())
 		buf.Push(0x00u8)
-		key = HmacBytes(cp.hashAlg, key.AsSlice(), buf.AsSlice())
-		val = HmacBytes(cp.hashAlg, key.AsSlice(), val.AsSlice())
+		let nextKey = HmacBytes(cp.hashAlg, key.AsSlice(), buf.AsSlice())
+		ZeroizeBytes(key)
+		key = nextKey
+		let nextVal = HmacBytes(cp.hashAlg, key.AsSlice(), val.AsSlice())
+		ZeroizeBytes(val)
+		val = nextVal
 		ZeroizeLimbs(kCand)
 		ZeroizeBytes(tBuf)
 		attempt += 1
@@ -313,6 +331,10 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 	ZeroizeBytes(key)
 	ZeroizeBytes(val)
 	ZeroizeBytes(xOct)
+	ZeroizeBytes(hOct)
+	ZeroizeBytes(buf)
+	ZeroizeBytes(vInit)
+	ZeroizeBytes(kInit)
 	.Err(RsaError.New(.Crypto, "RFC 6979 nonce generation exhausted retry budget"))
 }
 

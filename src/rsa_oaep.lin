@@ -55,13 +55,19 @@ pub fun EncryptOaepWithSeed(
 	AppendBytes(em, db.AsSlice())
 	let m = BigFromBeBytes(em.AsSlice())
 	let c = RsaPublicPow(pubKey, m.AsSlice())
+	ZeroizeBytes(db)
+	ZeroizeBytes(dbMask)
+	ZeroizeBytes(seedMask)
+	ZeroizeBytes(maskedSeed)
+	ZeroizeBytes(em)
+	ZeroizeLimbs(m)
 	BigToBeBytesFixed(c.AsSlice(), k)
 }
 
 /// Decrypts an RFC 8017 §7.1.2 RSAES-OAEP ciphertext with branchless padding verification
 /// and a single uniform `.InvalidPadding` error on any format failure (Manger defense).
 pub fun DecryptOaep(priv: RsaPrivateKey, alg: HashAlg, ciphertext: Slice[U8], label: Slice[U8]) -> List[U8] ! RsaError {
-	if !priv.pubKey.IsValid() {
+	if !priv.IsValid() {
 		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
 	}
 	let hLen = HashLen(alg)
@@ -79,9 +85,13 @@ pub fun DecryptOaep(priv: RsaPrivateKey, alg: HashAlg, ciphertext: Slice[U8], la
 	let m = try RsaPrivatePow(priv, c.AsSlice())
 	let em = match BigToBeBytesFixed(m.AsSlice(), k) {
 		.Ok(b) => b
-		.Err(_) => return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+		.Err(_) => {
+			ZeroizeLimbs(m)
+			return .Err(RsaError.New(.InvalidPadding, "OAEP decryption failed"))
+		}
 	}
-	let firstByteBad = em[0] != 0u8
+	ZeroizeLimbs(m)
+	let firstByteOk: I64 = if em[0] == 0u8 { 1 } else { 0 }
 	let maskedSeed = em.AsSlice()[1..1 + hLen]
 	let maskedDb = em.AsSlice()[1 + hLen..k]
 	let dbLen = k - hLen - 1
@@ -100,7 +110,11 @@ pub fun DecryptOaep(priv: RsaPrivateKey, alg: HashAlg, ciphertext: Slice[U8], la
 		di += 1
 	}
 	let lHash = HashBytes(alg, label)
-	let lHashOk = ConstantTimeEqSlice(db.AsSlice()[0..hLen], lHash.AsSlice())
+	let lHashOk: I64 = if ConstantTimeEqSlice(db.AsSlice()[0..hLen], lHash.AsSlice()) {
+		1
+	} else {
+		0
+	}
 	// Branchless scan over DB[hLen..dbLen] for 0x00* || 0x01 || msg.
 	var seenSep: I64 = 0
 	var sepIdx: I64 = 0
@@ -114,13 +128,16 @@ pub fun DecryptOaep(priv: RsaPrivateKey, alg: HashAlg, ciphertext: Slice[U8], la
 		let badHere = lookingForSep * (1 - isZero) * (1 - isOne)
 		invalidByte = invalidByte | badHere
 		let foundNow = lookingForSep * isOne
-		if foundNow == 1 {
-			sepIdx = i
-		}
+		let selMask = 0 - foundNow
+		sepIdx = (sepIdx & ~selMask) | (i & selMask)
 		seenSep = seenSep | foundNow
 		i += 1
 	}
-	let ok = !firstByteBad && lHashOk && seenSep == 1 && invalidByte == 0
+	let invalidOk: I64 = if invalidByte == 0 { 1 } else { 0 }
+	let ok = (firstByteOk & lHashOk & seenSep & invalidOk) == 1
+	ZeroizeBytes(em)
+	ZeroizeBytes(seedMask)
+	ZeroizeBytes(dbMask)
 	ZeroizeBytes(seed)
 	if !ok {
 		ZeroizeBytes(db)

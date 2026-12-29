@@ -48,7 +48,7 @@ fun BuildPkcs1v15Em(alg: HashAlg, msg: Slice[U8], k: I64) -> List[U8] ! RsaError
 
 /// Signs `msg` using RSASSA-PKCS1-v1_5 (RFC 8017 §8.2.1).
 pub fun SignPkcs1v15(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8]) -> List[U8] ! RsaError {
-	if !priv.pubKey.IsValid() {
+	if !priv.IsValid() {
 		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
 	}
 	let k = priv.pubKey.byteLen
@@ -88,7 +88,7 @@ pub fun VerifyPkcs1v15(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: 
 
 /// Deterministic RFC 8017 §8.1.1 / §9.1.1 RSASSA-PSS signing with caller-supplied `salt`.
 pub fun SignPssWithSalt(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8], salt: Slice[U8]) -> List[U8] ! RsaError {
-	if !priv.pubKey.IsValid() {
+	if !priv.IsValid() {
 		return .Err(RsaError.New(.InvalidKey, "invalid RSA private key"))
 	}
 	let k = priv.pubKey.byteLen
@@ -139,13 +139,31 @@ pub fun SignPssWithSalt(priv: RsaPrivateKey, alg: HashAlg, msg: Slice[U8], salt:
 	AppendBytes(em, h.AsSlice())
 	em.Push(0xBCu8)
 	let m = BigFromBeBytes(em.AsSlice())
-	let s = try RsaPrivatePow(priv, m.AsSlice())
+	ZeroizeBytes(mPrime)
+	ZeroizeBytes(db)
+	ZeroizeBytes(dbMask)
+	ZeroizeBytes(em)
+	let s = match RsaPrivatePow(priv, m.AsSlice()) {
+		.Ok(v) => v
+		.Err(e) => {
+			ZeroizeLimbs(m)
+			return .Err(e)
+		}
+	}
+	ZeroizeLimbs(m)
 	BigToBeBytesFixed(s.AsSlice(), k)
 }
 
-/// Verifies an RSASSA-PSS signature (RFC 8017 §8.1.2 / §9.1.2).
-/// Supports standard auto-recovered salt lengths (`0..=emLen - hLen - 2`).
-pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice[U8]) -> Bool {
+/// Internal RFC 8017 §8.1.2 / §9.1.2 RSASSA-PSS verification.
+/// When `expectedSaltLen < 0`, auto-recovers any valid salt length `0..=emLen - hLen - 2`.
+/// When `expectedSaltLen >= 0`, requires the recovered salt length to equal `expectedSaltLen`.
+fun VerifyPssInternal(
+	pubKey: RsaPublicKey,
+	alg: HashAlg,
+	msg: Slice[U8],
+	sig: Slice[U8],
+	expectedSaltLen: I64,
+) -> Bool {
 	if !pubKey.IsValid() {
 		return false
 	}
@@ -166,6 +184,9 @@ pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice
 	let emLen = (emBits + 7) / 8
 	let hLen = HashLen(alg)
 	if emLen < hLen + 2 || emLen > k {
+		return false
+	}
+	if expectedSaltLen >= 0 && emLen < hLen + expectedSaltLen + 2 {
 		return false
 	}
 	let padLen = k - emLen
@@ -218,6 +239,9 @@ pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice
 		return false
 	}
 	let salt = db.AsSlice()[sepIdx + 1..dbLen]
+	if expectedSaltLen >= 0 && salt.Len() != expectedSaltLen {
+		return false
+	}
 	let mHash = HashBytes(alg, msg)
 	let mPrime = List[U8].WithCapacity(8 + hLen + salt.Len())
 	var z: I64 = 0
@@ -229,4 +253,19 @@ pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice
 	AppendBytes(mPrime, salt)
 	let hPrime = HashBytes(alg, mPrime.AsSlice())
 	ConstantTimeEqSlice(h, hPrime.AsSlice())
+}
+
+/// Verifies an RSASSA-PSS signature (RFC 8017 §8.1.2 / §9.1.2).
+/// Supports standard auto-recovered salt lengths (`0..=emLen - hLen - 2`).
+pub fun VerifyPss(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice[U8]) -> Bool {
+	VerifyPssInternal(pubKey, alg, msg, sig, -1)
+}
+
+/// Verifies an RSASSA-PSS signature (RFC 8017 §8.1.2 / §9.1.2) requiring exact salt length `saltLen`.
+/// Rejects negative `saltLen`, oversized `saltLen`, or signatures produced with any other salt length.
+pub fun VerifyPssWithSaltLen(pubKey: RsaPublicKey, alg: HashAlg, msg: Slice[U8], sig: Slice[U8], saltLen: I64) -> Bool {
+	if saltLen < 0 {
+		return false
+	}
+	VerifyPssInternal(pubKey, alg, msg, sig, saltLen)
 }

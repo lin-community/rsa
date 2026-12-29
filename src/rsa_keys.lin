@@ -51,6 +51,9 @@ def RsaPublicKey {
 		if BigIsEven(self.e.AsSlice()) || BigCmp(self.e.AsSlice(), three.AsSlice()) < 0 {
 			return false
 		}
+		if BigBitLen(self.e.AsSlice()) > RSA_MAX_E_BITS {
+			return false
+		}
 		if BigCmp(self.e.AsSlice(), self.n.AsSlice()) >= 0 {
 			return false
 		}
@@ -90,6 +93,47 @@ def RsaPrivateKey {
 	pub fun ByteLen(self) -> I64 {
 		self.pubKey.byteLen
 	}
+
+	/// Returns true when both public and private key components satisfy structural invariants
+	/// and have not been zeroized.
+	pub fun IsValid(self) -> Bool {
+		if !self.pubKey.IsValid() {
+			return false
+		}
+		let two = BigFromU64(2u64)
+		if BigCmp(self.d.AsSlice(), two.AsSlice()) < 0 || BigCmp(self.d.AsSlice(), self.pubKey.n.AsSlice()) >= 0 {
+			return false
+		}
+		if self.hasCrt {
+			if BigIsZero(self.p.AsSlice()) || BigIsZero(self.q.AsSlice()) {
+				return false
+			}
+			if self.montP.k <= 0 || self.montQ.k <= 0 {
+				return false
+			}
+			if BigIsZero(self.montP.m.AsSlice()) || BigIsZero(self.montQ.m.AsSlice()) {
+				return false
+			}
+		}
+		true
+	}
+
+	/// Securely overwrites the private exponent and all CRT parameters (including precomputed
+	/// Montgomery contexts for `p` and `q`) with zeros using volatile stores.
+	pub fun Zeroize(self) {
+		ZeroizeLimbs(self.d)
+		ZeroizeLimbs(self.p)
+		ZeroizeLimbs(self.q)
+		ZeroizeLimbs(self.dp)
+		ZeroizeLimbs(self.dq)
+		ZeroizeLimbs(self.qinv)
+		ZeroizeLimbs(self.montP.m)
+		ZeroizeLimbs(self.montP.r2)
+		ZeroizeLimbs(self.montP.one)
+		ZeroizeLimbs(self.montQ.m)
+		ZeroizeLimbs(self.montQ.r2)
+		ZeroizeLimbs(self.montQ.one)
+	}
 }
 
 /// Decodes a non-negative DER `INTEGER` node into canonical Base-2^32 limbs.
@@ -127,6 +171,9 @@ fun BuildPublicKey(n: List[U32], e: List[U32]) -> RsaPublicKey ! RsaError {
 	}
 	if BigIsEven(e.AsSlice()) {
 		return .Err(RsaError.New(.InvalidKey, "RSA public exponent must be odd"))
+	}
+	if BigBitLen(e.AsSlice()) > RSA_MAX_E_BITS {
+		return .Err(RsaError.New(.InvalidKey, "RSA public exponent exceeds 64 bits"))
 	}
 	if BigCmp(e.AsSlice(), n.AsSlice()) >= 0 {
 		return .Err(RsaError.New(.InvalidKey, "RSA public exponent must be less than modulus"))
@@ -232,19 +279,69 @@ fun ParsePkcs1PrivateDer(der: Slice[U8]) -> RsaPrivateKey ! RsaError {
 	if version != 0 {
 		return .Err(RsaError.New(.UnsupportedAlgorithm, "unsupported multi-prime RSA private key version: " + version.ToString()))
 	}
+	if kids.Len() != 9 {
+		return .Err(RsaError.New(.InvalidKey, "two-prime PKCS#1 private key must have exactly 9 elements"))
+	}
 	let n = try DecodePositiveInt(doc, kids[1], "modulus")
 	let e = try DecodePositiveInt(doc, kids[2], "public exponent")
 	let d = try DecodePositiveInt(doc, kids[3], "private exponent")
-	let pubKey = try BuildPublicKey(n, e)
+	let pubKey = match BuildPublicKey(n, e) {
+		.Ok(pk) => pk
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			return .Err(err)
+		}
+	}
 	let two = BigFromU64(2u64)
 	if BigCmp(d.AsSlice(), two.AsSlice()) < 0 || BigCmp(d.AsSlice(), pubKey.n.AsSlice()) >= 0 {
+		ZeroizeLimbs(d)
 		return .Err(RsaError.New(.InvalidKey, "RSA private exponent d out of range"))
 	}
-	let p = try DecodePositiveInt(doc, kids[4], "prime p")
-	let q = try DecodePositiveInt(doc, kids[5], "prime q")
-	let dp = try DecodePositiveInt(doc, kids[6], "CRT dp")
-	let dq = try DecodePositiveInt(doc, kids[7], "CRT dq")
-	let qinv = try DecodePositiveInt(doc, kids[8], "CRT qinv")
+	let p = match DecodePositiveInt(doc, kids[4], "prime p") {
+		.Ok(v) => v
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			return .Err(err)
+		}
+	}
+	let q = match DecodePositiveInt(doc, kids[5], "prime q") {
+		.Ok(v) => v
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			return .Err(err)
+		}
+	}
+	let dp = match DecodePositiveInt(doc, kids[6], "CRT dp") {
+		.Ok(v) => v
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			return .Err(err)
+		}
+	}
+	let dq = match DecodePositiveInt(doc, kids[7], "CRT dq") {
+		.Ok(v) => v
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			return .Err(err)
+		}
+	}
+	let qinv = match DecodePositiveInt(doc, kids[8], "CRT qinv") {
+		.Ok(v) => v
+		.Err(err) => {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			return .Err(err)
+		}
+	}
 	let emptyMont = MontCtx{
 		m: []
 		r2: []
@@ -259,34 +356,128 @@ fun ParsePkcs1PrivateDer(der: Slice[U8]) -> RsaPrivateKey ! RsaError {
 	let pNonZero = !BigIsZero(p.AsSlice())
 	let qNonZero = !BigIsZero(q.AsSlice())
 	if pNonZero != qNonZero {
+		ZeroizeLimbs(d)
+		ZeroizeLimbs(p)
+		ZeroizeLimbs(q)
+		ZeroizeLimbs(dp)
+		ZeroizeLimbs(dq)
+		ZeroizeLimbs(qinv)
 		return .Err(RsaError.New(.InvalidKey, "RSA CRT parameters must provide both p and q or neither"))
 	}
 	if pNonZero && qNonZero {
 		if BigCmp(p.AsSlice(), three.AsSlice()) < 0 || BigCmp(q.AsSlice(), three.AsSlice()) < 0 {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
 			return .Err(RsaError.New(.InvalidKey, "RSA CRT primes p and q must be >= 3"))
 		}
 		if BigIsEven(p.AsSlice()) || BigIsEven(q.AsSlice()) {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
 			return .Err(RsaError.New(.InvalidKey, "RSA CRT primes p and q must be odd"))
 		}
 		let pq = BigMul(p.AsSlice(), q.AsSlice())
-		if BigCmp(pq.AsSlice(), pubKey.n.AsSlice()) != 0 {
+		let pqOk = BigCmp(pq.AsSlice(), pubKey.n.AsSlice()) == 0
+		ZeroizeLimbs(pq)
+		if !pqOk {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
 			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: p * q != n"))
 		}
 		let pMinus1 = BigSubU32(p.AsSlice(), 1u32)
 		let qMinus1 = BigSubU32(q.AsSlice(), 1u32)
 		let expectedDp = BigMod(d.AsSlice(), pMinus1.AsSlice())
 		let expectedDq = BigMod(d.AsSlice(), qMinus1.AsSlice())
-		if BigCmp(dp.AsSlice(), expectedDp.AsSlice()) != 0 || BigCmp(dq.AsSlice(), expectedDq.AsSlice()) != 0 {
+		let dpDqOk = BigCmp(dp.AsSlice(), expectedDp.AsSlice()) == 0 && BigCmp(dq.AsSlice(), expectedDq.AsSlice()) == 0
+		ZeroizeLimbs(expectedDp)
+		ZeroizeLimbs(expectedDq)
+		if !dpDqOk {
+			ZeroizeLimbs(pMinus1)
+			ZeroizeLimbs(qMinus1)
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
 			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: invalid dp/dq"))
+		}
+		let eDp = BigMul(pubKey.e.AsSlice(), dp.AsSlice())
+		let eDpMod = BigMod(eDp.AsSlice(), pMinus1.AsSlice())
+		let eDq = BigMul(pubKey.e.AsSlice(), dq.AsSlice())
+		let eDqMod = BigMod(eDq.AsSlice(), qMinus1.AsSlice())
+		let edOk = BigIsOne(eDpMod.AsSlice()) && BigIsOne(eDqMod.AsSlice())
+		ZeroizeLimbs(eDp)
+		ZeroizeLimbs(eDpMod)
+		ZeroizeLimbs(eDq)
+		ZeroizeLimbs(eDqMod)
+		ZeroizeLimbs(pMinus1)
+		ZeroizeLimbs(qMinus1)
+		if !edOk {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
+			return .Err(RsaError.New(.InvalidKey, "RSA private key invariant failed: e * d != 1 mod lambda(n)"))
+		}
+		if BigCmp(qinv.AsSlice(), p.AsSlice()) >= 0 {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
+			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: qinv must be < p"))
 		}
 		let qQinv = BigMul(q.AsSlice(), qinv.AsSlice())
 		let qQinvModP = BigMod(qQinv.AsSlice(), p.AsSlice())
-		if !BigIsOne(qQinvModP.AsSlice()) {
+		let qinvOk = BigIsOne(qQinvModP.AsSlice())
+		ZeroizeLimbs(qQinv)
+		ZeroizeLimbs(qQinvModP)
+		if !qinvOk {
+			ZeroizeLimbs(d)
+			ZeroizeLimbs(p)
+			ZeroizeLimbs(q)
+			ZeroizeLimbs(dp)
+			ZeroizeLimbs(dq)
+			ZeroizeLimbs(qinv)
 			return .Err(RsaError.New(.InvalidKey, "RSA CRT invariant failed: (q * qinv) mod p != 1"))
 		}
 		montP = MontCtxNew(p.AsSlice())
 		montQ = MontCtxNew(q.AsSlice())
 		hasCrt = true
+	} else {
+		// No CRT primes provided: verify private exponent consistency on a probe value (2^d)^e mod n == 2.
+		let probe = BigFromU64(2u64)
+		let privProbe = MontModPowWindow(
+			probe.AsSlice(),
+			d.AsSlice(),
+			pubKey.mont.m.AsSlice(),
+			pubKey.mont.r2.AsSlice(),
+			pubKey.mont.one.AsSlice(),
+			pubKey.mont.n0Inv,
+			pubKey.mont.k,
+		)
+		let checkProbe = RsaPublicPow(pubKey, privProbe.AsSlice())
+		let probeOk = BigCmp(checkProbe.AsSlice(), probe.AsSlice()) == 0
+		ZeroizeLimbs(privProbe)
+		if !probeOk {
+			ZeroizeLimbs(d)
+			return .Err(RsaError.New(.InvalidKey, "RSA private key consistency check failed"))
+		}
 	}
 	.Ok(RsaPrivateKey{
 		pubKey: pubKey
@@ -329,7 +520,9 @@ fun ParsePkcs8PrivateDer(der: Slice[U8]) -> RsaPrivateKey ! RsaError {
 		.Ok(b) => b
 		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid PKCS#8 privateKey OCTET STRING: " + e.ToString()))
 	}
-	ParsePkcs1PrivateDer(inner.AsSlice())
+	let res = ParsePkcs1PrivateDer(inner.AsSlice())
+	ZeroizeBytes(inner)
+	res
 }
 
 /// Parses an RSA public key from PEM armor (`PUBLIC KEY` SPKI or `RSA PUBLIC KEY` PKCS#1).
@@ -364,11 +557,16 @@ pub fun ParsePrivatePem(pem: String) -> RsaPrivateKey ! RsaError {
 		.Err(e) => return .Err(RsaError.New(.InvalidKey, "invalid private key PEM: " + e.ToString()))
 	}
 	if block.label == "PRIVATE KEY" {
-		return ParsePkcs8PrivateDer(block.data.AsSlice())
+		let res = ParsePkcs8PrivateDer(block.data.AsSlice())
+		ZeroizeBytes(block.data)
+		return res
 	}
 	if block.label == "RSA PRIVATE KEY" {
-		return ParsePkcs1PrivateDer(block.data.AsSlice())
+		let res = ParsePkcs1PrivateDer(block.data.AsSlice())
+		ZeroizeBytes(block.data)
+		return res
 	}
+	ZeroizeBytes(block.data)
 	.Err(RsaError.New(.UnsupportedAlgorithm, "unsupported private key PEM label: " + block.label))
 }
 
@@ -387,7 +585,13 @@ fun RsaPublicPow(pubKey: RsaPublicKey, m: Slice[U32]) -> List[U32] {
 
 /// Raw RSA private operation `RSASP1` / `RSADP`: `c^d mod n` (CRT accelerated with fault verification).
 fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
+	if !priv.IsValid() {
+		return .Err(RsaError.New(.InvalidKey, "invalid or zeroized RSA private key"))
+	}
 	let nSlice = priv.pubKey.n.AsSlice()
+	if BigCmp(c, nSlice) >= 0 {
+		return .Err(RsaError.New(.Crypto, "RSA private operation input out of range"))
+	}
 	let s = if priv.hasCrt {
 		let cp = BigMod(c, priv.p.AsSlice())
 		let cq = BigMod(c, priv.q.AsSlice())
@@ -414,12 +618,24 @@ fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
 			BigSub(m1.AsSlice(), m2ModP.AsSlice())
 		} else {
 			let sum = BigAdd(m1.AsSlice(), priv.p.AsSlice())
-			BigSub(sum.AsSlice(), m2ModP.AsSlice())
+			let dRes = BigSub(sum.AsSlice(), m2ModP.AsSlice())
+			ZeroizeLimbs(sum)
+			dRes
 		}
 		let hRaw = BigMul(priv.qinv.AsSlice(), diff.AsSlice())
 		let h = BigMod(hRaw.AsSlice(), priv.p.AsSlice())
 		let hq = BigMul(h.AsSlice(), priv.q.AsSlice())
-		BigAdd(m2.AsSlice(), hq.AsSlice())
+		let combined = BigAdd(m2.AsSlice(), hq.AsSlice())
+		ZeroizeLimbs(cp)
+		ZeroizeLimbs(cq)
+		ZeroizeLimbs(m1)
+		ZeroizeLimbs(m2)
+		ZeroizeLimbs(m2ModP)
+		ZeroizeLimbs(diff)
+		ZeroizeLimbs(hRaw)
+		ZeroizeLimbs(h)
+		ZeroizeLimbs(hq)
+		combined
 	} else {
 		MontModPowWindow(
 			c,
@@ -434,9 +650,11 @@ fun RsaPrivatePow(priv: RsaPrivateKey, c: Slice[U32]) -> List[U32] ! RsaError {
 	// Bellcore fault-attack verification: confirm s^e == c mod n.
 	let check = RsaPublicPow(priv.pubKey, s.AsSlice())
 	if BigCmp(check.AsSlice(), c) != 0 {
+		ZeroizeLimbs(s)
 		return .Err(RsaError.New(.Crypto, "RSA private operation consistency check failed"))
 	}
 	if BigCmp(s.AsSlice(), nSlice) >= 0 {
+		ZeroizeLimbs(s)
 		return .Err(RsaError.New(.Crypto, "RSA private operation output out of range"))
 	}
 	.Ok(s)

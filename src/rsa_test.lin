@@ -405,3 +405,151 @@ fun TestEcdsaP256VerifyRawAndShortScalar(t: ^testing.Test) {
 	let s384 = MustHexDecode("99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
 	t.Equal(true, EcdsaVerifyRaw(priv384.pubKey, h384.AsSlice(), r384.AsSlice(), s384.AsSlice()))
 }
+
+@Test
+fun TestRsa2048Sha384Sha512PssAndOaepOpenSslVectors(t: ^testing.Test) {
+	let pubKey = MustParsePub(VEC_RSA2048_SPKI_PEM)
+	let privKey = MustParsePriv(VEC_RSA2048_PRIV_PK8_PEM)
+	let msg = "hello lin rsa".Bytes()
+	let label = "lin-label".Bytes()
+
+	// PSS SHA-384 deterministic OpenSSL 3 vector (saltLen = 48).
+	let salt48 = MustHexDecode(VEC_SALT48_HEX)
+	let pss384Vec = MustHexDecode(VEC_PSS384_HEX)
+	let pss384Sig = match SignPssWithSalt(privKey, .Sha384, msg, salt48.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPssWithSalt sha384: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pss384Sig.AsSlice(), pss384Vec.AsSlice()))
+	t.Equal(true, VerifyPss(pubKey, .Sha384, msg, pss384Vec.AsSlice()))
+	t.Equal(true, VerifyPssWithSaltLen(pubKey, .Sha384, msg, pss384Vec.AsSlice(), 48))
+	t.Equal(false, VerifyPssWithSaltLen(pubKey, .Sha384, msg, pss384Vec.AsSlice(), 32))
+
+	// PSS SHA-512 deterministic OpenSSL 3 vector (saltLen = 64).
+	let salt64 = MustHexDecode(VEC_SALT64_HEX)
+	let pss512Vec = MustHexDecode(VEC_PSS512_HEX)
+	let pss512Sig = match SignPssWithSalt(privKey, .Sha512, msg, salt64.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPssWithSalt sha512: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pss512Sig.AsSlice(), pss512Vec.AsSlice()))
+	t.Equal(true, VerifyPss(pubKey, .Sha512, msg, pss512Vec.AsSlice()))
+	t.Equal(true, VerifyPssWithSaltLen(pubKey, .Sha512, msg, pss512Vec.AsSlice(), 64))
+
+	// PSS SHA-256 zero-length salt deterministic OpenSSL 3 vector.
+	let emptySalt: List[U8] = []
+	let pssS0Vec = MustHexDecode(VEC_PSS256_S0_HEX)
+	let pssS0Sig = match SignPssWithSalt(privKey, .Sha256, msg, emptySalt.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("SignPssWithSalt sha256 s0: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pssS0Sig.AsSlice(), pssS0Vec.AsSlice()))
+	t.Equal(true, VerifyPss(pubKey, .Sha256, msg, pssS0Vec.AsSlice()))
+	t.Equal(true, VerifyPssWithSaltLen(pubKey, .Sha256, msg, pssS0Vec.AsSlice(), 0))
+	t.Equal(false, VerifyPssWithSaltLen(pubKey, .Sha256, msg, pssS0Vec.AsSlice(), 32))
+
+	// OAEP SHA-384 & SHA-512 deterministic OpenSSL 3 vectors.
+	let seed48 = MustHexDecode(VEC_SEED48_HEX)
+	let oaep384Vec = MustHexDecode(VEC_OAEP384_HEX)
+	let ct384 = match EncryptOaepWithSeed(pubKey, .Sha384, msg, label, seed48.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("EncryptOaepWithSeed sha384: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ct384.AsSlice(), oaep384Vec.AsSlice()))
+	let pt384 = match DecryptOaep(privKey, .Sha384, oaep384Vec.AsSlice(), label) {
+		.Ok(b) => b
+		.Err(e) => panic ("DecryptOaep sha384: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pt384.AsSlice(), msg))
+
+	let seed64 = MustHexDecode(VEC_SEED64_HEX)
+	let oaep512Vec = MustHexDecode(VEC_OAEP512_HEX)
+	let ct512 = match EncryptOaepWithSeed(pubKey, .Sha512, msg, label, seed64.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("EncryptOaepWithSeed sha512: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ct512.AsSlice(), oaep512Vec.AsSlice()))
+	let pt512 = match DecryptOaep(privKey, .Sha512, oaep512Vec.AsSlice(), label) {
+		.Ok(b) => b
+		.Err(e) => panic ("DecryptOaep sha512: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pt512.AsSlice(), msg))
+}
+
+@Test
+fun TestRsa3072And4096OpenSslVectors(t: ^testing.Test) {
+	let msg = "hello lin rsa".Bytes()
+	let label = "lin-label".Bytes()
+
+	// RSA-3072 PKCS#1 v1.5, PSS, and OAEP (SHA-384) cross-checked against OpenSSL 3.
+	let pub3072 = MustParsePub(VEC_RSA3072_SPKI_PEM)
+	let priv3072 = MustParsePriv(VEC_RSA3072_PRIV_PK8_PEM)
+	t.Equal(pub3072.BitLen(), 3072)
+	t.Equal(pub3072.ByteLen(), 384)
+	t.Equal(true, priv3072.IsValid())
+	let v15_3072_vec = MustHexDecode(VEC_RSA3072_V15_HEX)
+	let v15_3072 = match SignPkcs1v15(priv3072, .Sha384, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-3072 SignPkcs1v15: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(v15_3072.AsSlice(), v15_3072_vec.AsSlice()))
+	t.Equal(true, VerifyPkcs1v15(pub3072, .Sha384, msg, v15_3072_vec.AsSlice()))
+
+	let salt48 = MustHexDecode(VEC_SALT48_HEX)
+	let pss_3072_vec = MustHexDecode(VEC_RSA3072_PSS_HEX)
+	let pss_3072 = match SignPssWithSalt(priv3072, .Sha384, msg, salt48.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-3072 SignPssWithSalt: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pss_3072.AsSlice(), pss_3072_vec.AsSlice()))
+	t.Equal(true, VerifyPssWithSaltLen(pub3072, .Sha384, msg, pss_3072_vec.AsSlice(), 48))
+
+	let seed48 = MustHexDecode(VEC_SEED48_HEX)
+	let oaep_3072_vec = MustHexDecode(VEC_RSA3072_OAEP_HEX)
+	let ct_3072 = match EncryptOaepWithSeed(pub3072, .Sha384, msg, label, seed48.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-3072 EncryptOaepWithSeed: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ct_3072.AsSlice(), oaep_3072_vec.AsSlice()))
+	let pt_3072 = match DecryptOaep(priv3072, .Sha384, oaep_3072_vec.AsSlice(), label) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-3072 DecryptOaep: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pt_3072.AsSlice(), msg))
+
+	// RSA-4096 PKCS#1 v1.5, PSS, and OAEP (SHA-512) cross-checked against OpenSSL 3.
+	let pub4096 = MustParsePub(VEC_RSA4096_SPKI_PEM)
+	let priv4096 = MustParsePriv(VEC_RSA4096_PRIV_PK8_PEM)
+	t.Equal(pub4096.BitLen(), 4096)
+	t.Equal(pub4096.ByteLen(), 512)
+	t.Equal(true, priv4096.IsValid())
+	let v15_4096_vec = MustHexDecode(VEC_RSA4096_V15_HEX)
+	let v15_4096 = match SignPkcs1v15(priv4096, .Sha512, msg) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-4096 SignPkcs1v15: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(v15_4096.AsSlice(), v15_4096_vec.AsSlice()))
+	t.Equal(true, VerifyPkcs1v15(pub4096, .Sha512, msg, v15_4096_vec.AsSlice()))
+
+	let salt64 = MustHexDecode(VEC_SALT64_HEX)
+	let pss_4096_vec = MustHexDecode(VEC_RSA4096_PSS_HEX)
+	let pss_4096 = match SignPssWithSalt(priv4096, .Sha512, msg, salt64.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-4096 SignPssWithSalt: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pss_4096.AsSlice(), pss_4096_vec.AsSlice()))
+	t.Equal(true, VerifyPssWithSaltLen(pub4096, .Sha512, msg, pss_4096_vec.AsSlice(), 64))
+
+	let seed64 = MustHexDecode(VEC_SEED64_HEX)
+	let oaep_4096_vec = MustHexDecode(VEC_RSA4096_OAEP_HEX)
+	let ct_4096 = match EncryptOaepWithSeed(pub4096, .Sha512, msg, label, seed64.AsSlice()) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-4096 EncryptOaepWithSeed: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(ct_4096.AsSlice(), oaep_4096_vec.AsSlice()))
+	let pt_4096 = match DecryptOaep(priv4096, .Sha512, oaep_4096_vec.AsSlice(), label) {
+		.Ok(b) => b
+		.Err(e) => panic ("RSA-4096 DecryptOaep: " + e.ToString())
+	}
+	t.Equal(true, BytesEqual(pt_4096.AsSlice(), msg))
+}

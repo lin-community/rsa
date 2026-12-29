@@ -261,6 +261,10 @@ fun MontModPowBinary(
 	onePlain.Set(0, 1u32)
 	let out = ZeroLimbs(k)
 	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	ZeroizeLimbs(acc)
+	ZeroizeLimbs(bIn)
+	ZeroizeLimbs(bMont)
+	ZeroizeLimbs(tmp)
 	BigTrim(out)
 	out
 }
@@ -345,6 +349,15 @@ fun MontModPowWindow(
 	onePlain.Set(0, 1u32)
 	let out = ZeroLimbs(k)
 	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	var zi: I64 = 0
+	for zi < table.Len() {
+		ZeroizeLimbs(table[zi])
+		zi += 1
+	}
+	ZeroizeLimbs(acc)
+	ZeroizeLimbs(bIn)
+	ZeroizeLimbs(bMont)
+	ZeroizeLimbs(tmp)
 	BigTrim(out)
 	out
 }

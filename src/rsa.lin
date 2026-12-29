@@ -10,5 +10,8 @@ pub const RSA_MIN_BITS: I64 = 2048
 /// Maximum accepted RSA modulus bit length (pre-allocation budget).
 pub const RSA_MAX_BITS: I64 = 4096
 
+/// Maximum accepted RSA public exponent bit length (defense against DoS oversized exponents).
+pub const RSA_MAX_E_BITS: I64 = 64
+
 /// Maximum accepted PEM/DER input size in bytes.
 pub const MAX_KEY_BYTES: I64 = 32768

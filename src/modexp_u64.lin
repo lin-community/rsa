@@ -34,7 +34,13 @@ fun MontModPowBinaryU64(
 	onePlain.Set(0, 1u64)
 	let out = ZeroLimbs64(k64)
 	MontMulIntoU64(acc.AsSlice(), onePlain.AsSlice(), m64.AsSlice(), n0Inv64, k64, out, tmp)
-	Limbs64To32Trimmed(out.AsSlice(), k64)
+	let res = Limbs64To32Trimmed(out.AsSlice(), k64)
+	ZeroizeLimbs64(acc)
+	ZeroizeLimbs64(bIn64)
+	ZeroizeLimbs64(bMont)
+	ZeroizeLimbs64(tmp)
+	ZeroizeLimbs64(out)
+	res
 }
 
 /// Base-2^64 `U128` 4-bit fixed-window Montgomery exponentiation (requires even `k >= 2`).
@@ -114,5 +120,16 @@ fun MontModPowWindowU64(
 	onePlain.Set(0, 1u64)
 	let out = ZeroLimbs64(k64)
 	MontMulIntoU64(acc.AsSlice(), onePlain.AsSlice(), m64.AsSlice(), n0Inv64, k64, out, tmp)
-	Limbs64To32Trimmed(out.AsSlice(), k64)
+	let res = Limbs64To32Trimmed(out.AsSlice(), k64)
+	var zi: I64 = 0
+	for zi < table.Len() {
+		ZeroizeLimbs64(table[zi])
+		zi += 1
+	}
+	ZeroizeLimbs64(acc)
+	ZeroizeLimbs64(bIn64)
+	ZeroizeLimbs64(bMont)
+	ZeroizeLimbs64(tmp)
+	ZeroizeLimbs64(out)
+	res
 }
