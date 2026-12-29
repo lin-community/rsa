@@ -1,8 +1,10 @@
 # rsa
 
+[English](README.md) | 简体中文
+
 纯 Lin 实现的 RSA-2048/3072/4096（PKCS#1 v1.5、PSS、OAEP）与确定性 RFC 6979 ECDSA（P-256、P-384、secp256k1）非对称密码库，面向 [Lin](https://github.com/linlang-dev/lin) 语言生态。
 
-基于 `lin-community/asn1` 与 `lin-community/crypto` 构建，内置 `@NoGC` Base-2^32 无符号大整数与 CIOS 蒙哥马利模幂核。零 FFI、零 `unsafe`、零外部命令。
+基于 `lin-community/asn1` 与 `std.encoding` 构建（自 `0.2.5` 起已移除已弃用的 `lin-community/crypto` 依赖），内置 `@NoGC` Base-2^32 无符号大整数与 CIOS 蒙哥马利模幂核（并在恒定时间 `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` 中使用 `fixed` 指针固定切片）。零 FFI、零 `unsafe`、零外部命令。
 
 > **安全与合规免责声明（Security / Compliance Disclaimer）**
 >
@@ -30,10 +32,10 @@
 
 ```toml
 [dependencies]
-"lin-community/rsa" = ">=0.1.0"
+"lin-community/rsa" = "0.2.5"
 ```
 
-需要 Lin `>= 0.20.2`。
+要求 Lin `>=0.22.0`。
 
 ## 快速上手
 
@@ -79,7 +81,7 @@ pub fun Demo(pubPem: String, privPem: String) {
 
 ## 性能基线（Performance Baselines）
 
-在 Lin `0.20.2`（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 200ms` 实测结果：
+历史基线，在 Lin `0.20.2`（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 200ms` 实测（早于 `0.2.5` 迁移至 `std.encoding` 以及 `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` 的 `fixed` 指针固定切片优化）：
 
 | 基准测试 | Median | Mean | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: |
@@ -94,7 +96,7 @@ pub fun Demo(pubPem: String, privPem: String) {
 
 - 纯 Lin Base-2^32 软件大数运算暂未接入硬件指令加速，且未完成微架构级别恒定时间（缓存/分支侧信道）的形式化验证。
 - `EcdsaSign` 输出严格遵循 RFC 6979 附录 A 测试向量的原始 `(r, s)`（未强制低 S 归一化）；`EcdsaVerify` 接受 `1..n-1` 范围内的规范 DER 编码。
-- `0.1.0` 暂不包含 RSA 密钥生成，需通过 `ParsePublicPem` / `ParsePrivatePem` 加载密钥。
+- 当前版本暂不包含 RSA 密钥生成，需通过 `ParsePublicPem` / `ParsePrivatePem` 加载密钥。
 - 依赖操作系统 CSPRNG 的包装函数（`SignPss`、`EncryptOaep`、`GenerateEcKey`）通过条件编译限定在 Unix / Windows / WASI 目标；确定性核心 API 可在无熵源目标上编译运行。
 
 ## 验证命令

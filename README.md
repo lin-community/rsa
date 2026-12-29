@@ -1,8 +1,10 @@
 # rsa
 
+English | [简体中文](README.zh-CN.md)
+
 Pure-Lin RSA-2048/3072/4096 (PKCS#1 v1.5, PSS, OAEP) and deterministic RFC 6979 ECDSA (P-256, P-384, secp256k1) library built for [Lin](https://github.com/linlang-dev/lin).
 
-Built on `lin-community/asn1` and `lin-community/crypto` with an internal `@NoGC` Base-2^32 unsigned big-integer and CIOS Montgomery modular exponentiation core. Zero FFI, zero `unsafe`, zero external commands.
+Built on `lin-community/asn1` and `std.encoding` (no `lin-community/crypto` dependency as of `0.2.5`) with an internal `@NoGC` Base-2^32 unsigned big-integer and CIOS Montgomery modular exponentiation core using `fixed` pointer-pinned slices in constant-time `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64`. Zero FFI, zero `unsafe`, zero external commands.
 
 > **Security / Compliance Disclaimer**
 >
@@ -30,10 +32,10 @@ Built on `lin-community/asn1` and `lin-community/crypto` with an internal `@NoGC
 
 ```toml
 [dependencies]
-"lin-community/rsa" = ">=0.1.0"
+"lin-community/rsa" = "0.2.5"
 ```
 
-Requires Lin `>= 0.20.2`.
+Requires Lin `>=0.22.0`.
 
 ## Quick Start
 
@@ -79,7 +81,7 @@ pub fun Demo(pubPem: String, privPem: String) {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` on Lin `0.20.2` (`aarch64-macos`):
+Historical baseline measured with `lin bench . --samples 5 --time 200ms` on Lin `0.20.2` (`aarch64-macos`), prior to the `0.2.5` `std.encoding` migration and `fixed` pointer-pinned `MontMulIntoU64`/`FpAddIntoU64`/`FpSubIntoU64` optimizations:
 
 | Benchmark | Median | Mean | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: |
@@ -94,7 +96,7 @@ All benchmarks use `b.Keep` on live outputs and run with zero `unsafe` and pre-a
 
 - Pure-Lin Base-2^32 software arithmetic is not hardware-accelerated and has not been formally verified for microarchitectural constant-time execution (cache/branch side channels).
 - `EcdsaSign` emits exact RFC 6979 `(r, s)` values without forced low-S normalization so signatures match RFC 6979 Appendix A vectors byte-for-byte; `EcdsaVerify` accepts canonical DER `s` across `1..n-1`.
-- RSA key generation is not included in `0.1.0`; load RSA keys via `ParsePublicPem` / `ParsePrivatePem`.
+- RSA key generation is not currently included; load RSA keys via `ParsePublicPem` / `ParsePrivatePem`.
 - OS CSPRNG wrappers (`SignPss`, `EncryptOaep`, `GenerateEcKey`) are gated to Unix, Windows, and WASI targets; deterministic APIs compile without OS entropy.
 
 ## Verification
