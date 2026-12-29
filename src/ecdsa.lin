@@ -1,6 +1,13 @@
-//! ECDSA key conversion, RFC 6979 deterministic nonce generation, signing, and strict DER verification.
+//! ECDSA key conversion, RFC 6979 deterministic nonce generation, signing, and strict DER/raw verification.
+//!
+//! NIST P-256 (`EcCurve.P256`) routes key derivation, deterministic RFC 6979 SHA-256 signing,
+//! and strict DER/raw verification directly to `Lin 0.22.0-rc.1`'s `@NoGC` 64-bit Montgomery
+//! `std.crypto` P-256 engine (`EcdsaP256PublicKey`, `EcdsaP256SignSha256`,
+//! `EcdsaP256VerifySha256`, `EcdsaP256VerifyRaw`). P-384 and secp256k1 remain intact on the
+//! pure-Lin Jacobian Montgomery core.
 
 import asn1
+import std.crypto
 
 /// Validated ECDSA public key on P-256, P-384, or secp256k1.
 pub struct EcPublicKey {
@@ -86,6 +93,25 @@ pub fun EcPrivateKeyFromBytes(curve: EcCurve, dBytes: Slice[U8]) -> EcPrivateKey
 	let d = BigFromBeBytes(dBytes)
 	if BigIsZero(d.AsSlice()) || BigCmp(d.AsSlice(), cp.n) >= 0 {
 		return .Err(RsaError.New(.InvalidKey, "EC private scalar must satisfy 1 <= d < n"))
+	}
+	if curve == .P256 {
+		let priv32 = try BigToBeBytesFixed(d.AsSlice(), 32)
+		let pubRes = crypto.EcdsaP256PublicKey(priv32.AsSlice())
+		ZeroizeBytes(priv32)
+		let pubUncompressed = match pubRes {
+			.Ok(b) => b
+			.Err(e) => return .Err(RsaError.New(.InvalidKey, e.ToString()))
+		}
+		if pubUncompressed.Len() != 65 || pubUncompressed[0] != 0x04u8 {
+			return .Err(RsaError.New(.InvalidKey, "derived EC public key is invalid"))
+		}
+		let qx = BigFromBeBytes(pubUncompressed.AsSlice()[1..33])
+		let qy = BigFromBeBytes(pubUncompressed.AsSlice()[33..65])
+		return .Ok(EcPrivateKey{
+			curve: curve
+			pubKey: EcPublicKey{ curve: curve; x: qx; y: qy }
+			d: d
+		})
 	}
 	let gJac = JacFromAffinePlain(cp.gx, cp.gy, cp)
 	let qJac = JacScalarMul(d.AsSlice(), gJac, cp)
@@ -194,6 +220,15 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 	if BigIsZero(priv.d.AsSlice()) || BigCmp(priv.d.AsSlice(), cp.n) >= 0 {
 		return .Err(RsaError.New(.InvalidKey, "EC private scalar out of range"))
 	}
+	if priv.curve == .P256 {
+		let priv32 = try BigToBeBytesFixed(priv.d.AsSlice(), 32)
+		let sigRes = crypto.EcdsaP256SignSha256(priv32.AsSlice(), msg)
+		ZeroizeBytes(priv32)
+		match sigRes {
+			.Ok(der) => return .Ok(der)
+			.Err(e) => return .Err(RsaError.New(.Crypto, e.ToString()))
+		}
+	}
 	let hLen = HashLen(cp.hashAlg)
 	let h1 = HashBytes(cp.hashAlg, msg)
 	let z = HashToScalarModN(h1.AsSlice(), cp)
@@ -281,9 +316,62 @@ pub fun EcdsaSign(priv: EcPrivateKey, msg: Slice[U8]) -> List[U8] ! RsaError {
 	.Err(RsaError.New(.Crypto, "RFC 6979 nonce generation exhausted retry budget"))
 }
 
+/// Verifies an ECDSA signature against a pre-hashed `digest` and raw big-endian `(rBytes, sBytes)`.
+///
+/// For NIST P-256 (`EcCurve.P256`), delegates directly to `std.crypto.EcdsaP256VerifyRaw`
+/// (`@NoGC`, zero heap allocations inside the curve verification core).
+pub fun EcdsaVerifyRaw(pubKey: EcPublicKey, digest: Slice[U8], rBytes: Slice[U8], sBytes: Slice[U8]) -> Bool {
+	if rBytes.Len() == 0 || sBytes.Len() == 0 {
+		return false
+	}
+	if pubKey.curve == .P256 {
+		let pubUncompressed = pubKey.UncompressedBytes()
+		return crypto.EcdsaP256VerifyRaw(pubUncompressed.AsSlice(), digest, rBytes, sBytes)
+	}
+	let cp = GetEcParams(pubKey.curve)
+	if digest.Len() != cp.byteLen || rBytes.Len() > cp.byteLen + 1 || sBytes.Len() > cp.byteLen + 1 {
+		return false
+	}
+	if !IsValidCurvePoint(pubKey.x.AsSlice(), pubKey.y.AsSlice(), cp) {
+		return false
+	}
+	let r = BigFromBeBytes(rBytes)
+	let s = BigFromBeBytes(sBytes)
+	if BigIsZero(r.AsSlice()) || BigCmp(r.AsSlice(), cp.n) >= 0 {
+		return false
+	}
+	if BigIsZero(s.AsSlice()) || BigCmp(s.AsSlice(), cp.n) >= 0 {
+		return false
+	}
+	let z = HashToScalarModN(digest, cp)
+	let w = MontModPowWindow(s.AsSlice(), cp.nM2, cp.n, cp.r2N, cp.oneN, cp.n0N, cp.k)
+	let u1 = ScalarMulModN(z.AsSlice(), w.AsSlice(), cp)
+	let u2 = ScalarMulModN(r.AsSlice(), w.AsSlice(), cp)
+	let gJac = JacFromAffinePlain(cp.gx, cp.gy, cp)
+	let qJac = JacFromAffinePlain(pubKey.x.AsSlice(), pubKey.y.AsSlice(), cp)
+	let p1 = JacScalarMul(u1.AsSlice(), gJac, cp)
+	let p2 = JacScalarMul(u2.AsSlice(), qJac, cp)
+	let pt = JacAdd(p1, p2, cp)
+	if pt.inf {
+		return false
+	}
+	let aff = JacToAffinePlain(pt, cp)
+	let px = aff.a
+	let pxModN = if BigCmp(px.AsSlice(), cp.n) >= 0 {
+		BigSub(px.AsSlice(), cp.n)
+	} else {
+		px
+	}
+	BigCmp(pxModN.AsSlice(), r.AsSlice()) == 0
+}
+
 /// Verifies a strict DER-encoded ECDSA signature over `msg` against `pubKey`.
 /// Rejects invalid curve points, trailing bytes, non-canonical DER integers, and out-of-range `(r, s)`.
 pub fun EcdsaVerify(pubKey: EcPublicKey, msg: Slice[U8], derSig: Slice[U8]) -> Bool {
+	if pubKey.curve == .P256 {
+		let pubUncompressed = pubKey.UncompressedBytes()
+		return crypto.EcdsaP256VerifySha256(pubUncompressed.AsSlice(), msg, derSig)
+	}
 	let cp = GetEcParams(pubKey.curve)
 	if !IsValidCurvePoint(pubKey.x.AsSlice(), pubKey.y.AsSlice(), cp) {
 		return false

@@ -359,3 +359,49 @@ fun TestGenerateEcKeyRoundTrip(t: ^testing.Test) {
 		i += 1
 	}
 }
+
+@Test
+fun TestEcdsaP256VerifyRawAndShortScalar(t: ^testing.Test) {
+	// Official RFC 6979 Appendix A.2.5 raw (r, s) verification via std.crypto.EcdsaP256VerifyRaw.
+	let priv = MustEcPriv(.P256, "C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721")
+	let sampleHash = HashBytes(.Sha256, "sample".Bytes())
+	let rVec = MustHexDecode("EFD48B2AACB6A8FD1140DD9CD45E81D69D2C877B56AAF991C34D0EA84EAF3716")
+	let sVec = MustHexDecode("F7CB1C942D657C41D436C7A1B6E29F65F3E900DBB9AFF4064DC4AB2F843ACDA8")
+	t.Equal(true, EcdsaVerifyRaw(priv.pubKey, sampleHash.AsSlice(), rVec.AsSlice(), sVec.AsSlice()))
+
+	// Reject tampered digest, tampered r/s, wrong digest length, and zero r.
+	let badHash = HashBytes(.Sha256, "other".Bytes())
+	t.Equal(false, EcdsaVerifyRaw(priv.pubKey, badHash.AsSlice(), rVec.AsSlice(), sVec.AsSlice()))
+	let badR = BytesFromSlice(rVec.AsSlice())
+	badR.Set(31, badR[31] ^ 0x01u8)
+	t.Equal(false, EcdsaVerifyRaw(priv.pubKey, sampleHash.AsSlice(), badR.AsSlice(), sVec.AsSlice()))
+	t.Equal(false, EcdsaVerifyRaw(priv.pubKey, sampleHash.AsSlice()[0..31], rVec.AsSlice(), sVec.AsSlice()))
+	let zero32 = MustHexDecode("0000000000000000000000000000000000000000000000000000000000000000")
+	t.Equal(false, EcdsaVerifyRaw(priv.pubKey, sampleHash.AsSlice(), zero32.AsSlice(), sVec.AsSlice()))
+
+	// Short (< 32 byte) P-256 private scalar (d = 1 -> G) left-pads cleanly before std.crypto.EcdsaP256PublicKey.
+	let dOne: List[U8] = [0x01u8]
+	let privOne = match EcPrivateKeyFromBytes(.P256, dOne.AsSlice()) {
+		.Ok(k) => k
+		.Err(e) => panic ("short P256 scalar failed: " + e.ToString())
+	}
+	t.Equal(
+		encoding.HexEncode(privOne.pubKey.XBytes().AsSlice()),
+		"6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296",
+	)
+	let sigOne = match EcdsaSign(privOne, "short-scalar".Bytes()) {
+		.Ok(b) => b
+		.Err(e) => panic ("short scalar sign failed: " + e.ToString())
+	}
+	t.Equal(true, EcdsaVerify(privOne.pubKey, "short-scalar".Bytes(), sigOne.AsSlice()))
+
+	// P-384 and secp256k1 raw verification also work seamlessly.
+	let priv384 = MustEcPriv(
+		.P384,
+		"6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5",
+	)
+	let h384 = HashBytes(.Sha384, "sample".Bytes())
+	let r384 = MustHexDecode("94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA73D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46")
+	let s384 = MustHexDecode("99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
+	t.Equal(true, EcdsaVerifyRaw(priv384.pubKey, h384.AsSlice(), r384.AsSlice(), s384.AsSlice()))
+}

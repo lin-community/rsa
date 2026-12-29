@@ -27,6 +27,7 @@ fun AdvPriv() -> RsaPrivateKey {
 // Placed FIRST per C19 to avoid race-detector allocation accumulation.
 // WORKAROUND(lin): see LIN_ISSUES.md #ISSUE-061 (C19 token gate with capacity == worker count
 // advances LinRaceSync epoch across GC address reuse without serializing the 4 workers).
+@When(BuildTarget.HAS_THREADS)
 @Test
 fun TestConcurrentRace4Workers(t: ^testing.Test) {
 	let pubKey = AdvPub()
