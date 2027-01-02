@@ -1,21 +1,5 @@
 //! Base-2^64 `U128` Montgomery exponentiation with zero-alloc stack fast paths for RSA-2048/3072/4096.
 
-import core.mem
-
-/// Volatile zeroization of a raw `U64` stack buffer.
-@NoGC
-// SAFETY: caller guarantees `p` points to at least `n` valid writable `U64` elements.
-unsafe fun ZeroizeU64Ptr(p: *U64, n: I64) {
-	// SAFETY: loop guard ensures `0 <= i < n` within caller-guaranteed bounds.
-	unsafe {
-		var i: I64 = 0
-		for i < n {
-			mem.VolatileWrite[U64](p + i, 0u64)
-			i += 1
-		}
-	}
-}
-
 /// Zero-alloc big-endian byte decode into stack `Array[U64, 64]` (little-endian `U64` limbs).
 @NoGC
 fun DecodeBeBytesIntoU64Arr(raw: Slice[U8], var dst: Array[U64, 64], k64: I64) {

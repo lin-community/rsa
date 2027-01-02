@@ -1,0 +1,168 @@
+//! Division, modulo, and modular inverse over Base-2^32 unsigned big integers.
+
+/// Quotient and remainder pair returned by `BigDivMod`.
+struct DivModResult {
+	q: List[U32]
+	r: List[U32]
+}
+
+/// Divides `a` by single-limb `d` (`d != 0`), returning `(quotient, remainder)`.
+fun BigDivModU32(a: Slice[U32], d: U32) -> DivModResult {
+	let na = BigTrimmedLen(a)
+	if na == 0 {
+		return DivModResult{ q: BigZero(); r: BigZero() }
+	}
+	let q = List[U32].WithCapacity(na)
+	var z: I64 = 0
+	for z < na {
+		q.Push(0u32)
+		z += 1
+	}
+	let d64 = d as U64
+	var rem: U64 = 0u64
+	var i = na - 1
+	for i >= 0 {
+		let cur = (rem << 32) | (a[i] as U64)
+		q.Set(i, (cur / d64) as U32)
+		rem = cur % d64
+		i -= 1
+	}
+	BigTrim(q)
+	DivModResult{ q: q; r: BigFromU64(rem) }
+}
+
+/// Divides `a` by `b` (`b != 0`) using Knuth Algorithm D (Base 2^32).
+/// Returns `(quotient, remainder)` satisfying `a = q * b + r` and `0 <= r < b`.
+fun BigDivMod(a: Slice[U32], b: Slice[U32]) -> DivModResult {
+	let na = BigTrimmedLen(a)
+	let nb = BigTrimmedLen(b)
+	if nb == 0 {
+		panic "BigDivMod: division by zero"
+	}
+	if na == 0 {
+		return DivModResult{ q: BigZero(); r: BigZero() }
+	}
+	let cmp = BigCmp(a, b)
+	if cmp < 0 {
+		return DivModResult{ q: BigZero(); r: BigCloneSlice(a) }
+	}
+	if cmp == 0 {
+		return DivModResult{ q: BigFromU64(1u64); r: BigZero() }
+	}
+	if nb == 1 {
+		return BigDivModU32(a, b[0])
+	}
+
+	// Step D1: Normalize so the top bit of v[nb-1] is 1.
+	let shift = LeadingZerosU32(b[nb - 1])
+	let v = BigShlSmall(b[0..nb], shift)
+	let u = BigShlSmall(a[0..na], shift)
+	for u.Len() <= na {
+		u.Push(0u32)
+	}
+	let m = na - nb
+	let q = List[U32].WithCapacity(m + 1)
+	var z: I64 = 0
+	for z <= m {
+		q.Push(0u32)
+		z += 1
+	}
+	let base: U64 = 0x100000000u64
+	let vTop = v[nb - 1] as U64
+	let vSecond = v[nb - 2] as U64
+
+	// Step D2..D7
+	var j = m
+	for j >= 0 {
+		let num = ((u[j + nb] as U64) << 32) | (u[j + nb - 1] as U64)
+		var qhat = num / vTop
+		var rhat = num % vTop
+		for qhat >= base || qhat * vSecond > ((rhat << 32) | (u[j + nb - 2] as U64)) {
+			qhat = qhat - 1u64
+			rhat = rhat + vTop
+			if rhat >= base {
+				break
+			}
+		}
+		// Multiply and subtract qhat * v from u[j .. j + nb].
+		var carry: U64 = 0u64
+		var borrow: I64 = 0
+		var i: I64 = 0
+		for i < nb {
+			let p = qhat * v[i] as U64 + carry
+			let pLo = p & 0xFFFFFFFFu64
+			carry = p >> 32
+			let cur = u[j + i] as I64 - pLo as I64 - borrow
+			if cur < 0 {
+				u.Set(j + i, (cur + 0x100000000) as U32)
+				borrow = 1
+			} else {
+				u.Set(j + i, cur as U32)
+				borrow = 0
+			}
+			i += 1
+		}
+		let topCur = u[j + nb] as I64 - carry as I64 - borrow
+		if topCur < 0 {
+			// Add back: qhat was 1 too large.
+			qhat = qhat - 1u64
+			var c2: U64 = 0u64
+			var k: I64 = 0
+			for k < nb {
+				let s = u[j + k] as U64 + v[k] as U64 + c2
+				u.Set(j + k, (s & 0xFFFFFFFFu64) as U32)
+				c2 = s >> 32
+				k += 1
+			}
+			u.Set(j + nb, ((topCur + 0x100000000) as U64 + c2) as U32)
+		} else {
+			u.Set(j + nb, topCur as U32)
+		}
+		q.Set(j, qhat as U32)
+		j -= 1
+	}
+	BigTrim(q)
+	let rem = BigShrSmall(u.AsSlice()[0..nb], shift)
+	DivModResult{ q: q; r: rem }
+}
+
+/// Computes `a mod m` (`m != 0`).
+fun BigMod(a: Slice[U32], m: Slice[U32]) -> List[U32] {
+	let res = BigDivMod(a, m)
+	res.r
+}
+
+/// Computes `a^-1 mod m` using the non-negative Extended Euclidean Algorithm.
+/// Returns `.None` if `gcd(a, m) != 1` or `m <= 1`.
+fun BigModInverse(a: Slice[U32], m: Slice[U32]) -> ?List[U32] {
+	let one = BigFromU64(1u64)
+	if BigCmp(m, one.AsSlice()) <= 0 {
+		return .None
+	}
+	var r0 = BigCloneSlice(m)
+	var r1 = BigMod(a, m)
+	if BigIsZero(r1.AsSlice()) {
+		return .None
+	}
+	var t0 = BigZero()
+	var t1 = BigFromU64(1u64)
+	for !BigIsZero(r1.AsSlice()) {
+		let dm = BigDivMod(r0.AsSlice(), r1.AsSlice())
+		r0 = r1
+		r1 = dm.r
+		let qt = BigMul(dm.q.AsSlice(), t1.AsSlice())
+		let qtMod = BigMod(qt.AsSlice(), m)
+		let nextT = if BigCmp(t0.AsSlice(), qtMod.AsSlice()) >= 0 {
+			BigSub(t0.AsSlice(), qtMod.AsSlice())
+		} else {
+			let sum = BigAdd(t0.AsSlice(), m)
+			BigSub(sum.AsSlice(), qtMod.AsSlice())
+		}
+		t0 = t1
+		t1 = nextT
+	}
+	if !BigIsOne(r0.AsSlice()) {
+		return .None
+	}
+	.Some(t0)
+}

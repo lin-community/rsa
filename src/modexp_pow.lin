@@ -1,0 +1,140 @@
+//! Montgomery modular exponentiation dispatchers (Base-2^32 and Base-2^64 `U128`).
+
+/// Computes `base^exp mod ctx.m` using left-to-right binary exponentiation
+/// (fast for small-weight public exponents like `65537`: only 17 Montgomery muls).
+/// Assumes `base < ctx.m`. Uses the Base-2^64 `U128` CIOS path for even `k >= 2`.
+fun MontModPowBinary(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	n0Inv: U32,
+	k: I64,
+) -> List[U32] {
+	let expBits = BigBitLen(exp)
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
+	if k >= 2 && k % 2 == 0 {
+		return MontModPowBinaryU64(base, exp, m, r2, one, k)
+	}
+	let tmp = ZeroLimbs(k + 2)
+	let bIn = ZeroLimbs(k)
+	CopyFixed(bIn, base, k)
+	let bMont = ZeroLimbs(k)
+	MontMulInto(bIn.AsSlice(), r2, m, n0Inv, k, bMont, tmp)
+	let acc = ZeroLimbs(k)
+	CopyFixed(acc, one, k)
+	var i = expBits - 1
+	for i >= 0 {
+		MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+		if BigBitAt(exp, i) {
+			MontMulInto(acc.AsSlice(), bMont.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		i -= 1
+	}
+	let onePlain = ZeroLimbs(k)
+	onePlain.Set(0, 1u32)
+	let out = ZeroLimbs(k)
+	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	ZeroizeLimbs(acc)
+	ZeroizeLimbs(bIn)
+	ZeroizeLimbs(bMont)
+	ZeroizeLimbs(tmp)
+	BigTrim(out)
+	out
+}
+
+/// Computes `base^exp mod m` using a 4-bit fixed window (16 precomputed entries)
+/// for fast private-key CRT and Fermat field/scalar inversions.
+/// Uses the Base-2^64 `U128` CIOS path for even `k >= 2`.
+fun MontModPowWindow(
+	base: Slice[U32],
+	exp: Slice[U32],
+	m: Slice[U32],
+	r2: Slice[U32],
+	one: Slice[U32],
+	n0Inv: U32,
+	k: I64,
+) -> List[U32] {
+	let expBits = BigBitLen(exp)
+	if expBits == 0 {
+		return BigFromU64(1u64)
+	}
+	if expBits <= 32 {
+		return MontModPowBinary(base, exp, m, r2, one, n0Inv, k)
+	}
+	if k >= 2 && k % 2 == 0 {
+		return MontModPowWindowU64(base, exp, m, r2, one, k)
+	}
+	let tmp = ZeroLimbs(k + 2)
+	let bIn = ZeroLimbs(k)
+	CopyFixed(bIn, base, k)
+	let bMont = ZeroLimbs(k)
+	MontMulInto(bIn.AsSlice(), r2, m, n0Inv, k, bMont, tmp)
+
+	// Precompute table[i] = bMont^i for i in 0..15 in a flat k*16 array.
+	let table = List[List[U32]].WithCapacity(16)
+	let t0 = ZeroLimbs(k)
+	CopyFixed(t0, one, k)
+	table.Push(t0)
+	let t1 = ZeroLimbs(k)
+	CopyFixed(t1, bMont.AsSlice(), k)
+	table.Push(t1)
+	var ti: I64 = 2
+	for ti < 16 {
+		let prev = table[ti - 1]
+		let cur = ZeroLimbs(k)
+		MontMulInto(prev.AsSlice(), bMont.AsSlice(), m, n0Inv, k, cur, tmp)
+		table.Push(cur)
+		ti += 1
+	}
+
+	let acc = ZeroLimbs(k)
+	CopyFixed(acc, one, k)
+	let numWindows = (expBits + 3) / 4
+	var wi = numWindows - 1
+	for wi >= 0 {
+		let bitOff = wi * 4
+		var nib: I64 = 0
+		if BigBitAt(exp, bitOff) {
+			nib = nib | 1
+		}
+		if BigBitAt(exp, bitOff + 1) {
+			nib = nib | 2
+		}
+		if BigBitAt(exp, bitOff + 2) {
+			nib = nib | 4
+		}
+		if BigBitAt(exp, bitOff + 3) {
+			nib = nib | 8
+		}
+		if wi < numWindows - 1 {
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+			MontMulInto(acc.AsSlice(), acc.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		if nib != 0 {
+			let entry = table[nib]
+			MontMulInto(acc.AsSlice(), entry.AsSlice(), m, n0Inv, k, acc, tmp)
+		}
+		wi -= 1
+	}
+	let onePlain = ZeroLimbs(k)
+	onePlain.Set(0, 1u32)
+	let out = ZeroLimbs(k)
+	MontMulInto(acc.AsSlice(), onePlain.AsSlice(), m, n0Inv, k, out, tmp)
+	var zi: I64 = 0
+	for zi < table.Len() {
+		ZeroizeLimbs(table[zi])
+		zi += 1
+	}
+	ZeroizeLimbs(acc)
+	ZeroizeLimbs(bIn)
+	ZeroizeLimbs(bMont)
+	ZeroizeLimbs(tmp)
+	BigTrim(out)
+	out
+}
